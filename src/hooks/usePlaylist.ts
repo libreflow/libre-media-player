@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { command, listenEvents, type MpvEvent } from 'tauri-plugin-libmpv-api'
+import { listenEvents, type MpvEvent } from 'tauri-plugin-libmpv-api'
+
+// Whitelisted app-side mpv command (see mpvCommand.ts / lib.rs).
+import { command } from '../mpvCommand'
 import { loadSettings, updateSettings } from '../settings'
 import { basename } from '../utils'
 import { userFacingMessage } from '../errors'
@@ -69,21 +72,18 @@ export function usePlaylist(opts: {
   }, [])
 
   // Refs mirroring state so the once-attached end-file listener sees fresh
-  // values without re-subscribing on every queue change.
+  // values without re-subscribing on every queue change. The mirrors are
+  // written in the single effect below, NOT during render (React 19 rule:
+  // never write ref.current in the render body).
   const queueRef = useRef<PlaylistItem[]>([])
   const indexRef = useRef(-1)
-  queueRef.current = queue
-  indexRef.current = currentIndex
   const shuffleRef = useRef(false)
   const repeatRef = useRef(false)
-  shuffleRef.current = shuffle
-  repeatRef.current = repeat
 
   // loadFile is stable (memoized with [resume] in usePlayer), but mirroring
   // it in a ref keeps playIndex itself identity-stable so the end-file
   // listener below never re-subscribes.
   const loadFileRef = useRef(opts.loadFile)
-  loadFileRef.current = opts.loadFile
 
   const playIndex = useCallback(
     async (index: number) => {
@@ -113,7 +113,6 @@ export function usePlaylist(opts: {
   // (file association / recents bypass it) without the hook knowing the
   // player itself.
   const playingRef = useRef(!!opts.hasMedia)
-  playingRef.current = !!opts.hasMedia
 
   // Append files to the queue. When the queue was empty AND nothing is
   // playing, the first file is played immediately (standard player
@@ -179,7 +178,19 @@ export function usePlaylist(opts: {
   }, [playIndex])
 
   const stopPlaybackRef = useRef(opts.stopPlayback)
-  stopPlaybackRef.current = opts.stopPlayback
+  // Single state->ref sync point, run after every commit. removeAt/clear
+  // additionally write queueRef/indexRef synchronously at mutation time so
+  // same-tick readers (the end-file listener) see the new queue before the
+  // next render commits.
+  useEffect(() => {
+    queueRef.current = queue
+    indexRef.current = currentIndex
+    shuffleRef.current = shuffle
+    repeatRef.current = repeat
+    loadFileRef.current = opts.loadFile
+    playingRef.current = !!opts.hasMedia
+    stopPlaybackRef.current = opts.stopPlayback
+  })
   const removeAt = useCallback((index: number) => {
     const current = indexRef.current
     const next = queueRef.current.filter((_, i) => i !== index)

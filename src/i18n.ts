@@ -51,6 +51,8 @@ const fr = {
   removeItem: 'Retirer {name}',
   // Seek bar / OSD
   chapter: 'Chapitre',
+  seekBar: 'Position de lecture',
+  controlsLabel: 'Contrôles de lecture',
   // Errors
   errLoad: 'Impossible de lire ce fichier : {err}',
   dialogTitle: 'Ouvrir une vidéo',
@@ -83,6 +85,7 @@ const fr = {
   // Generic volume label used by the keyboard-adjust OSD (ArrowUp/Down).
   volumeLabel: 'Volume',
   kbdSpace: 'Espace',
+  kbdEscape: 'Échap',
   // Shortcuts help overlay (roadmap follow-up: discoverability -- most
   // shortcuts had no visible affordance anywhere in the UI).
   helpTitle: 'Raccourcis',
@@ -95,6 +98,7 @@ const fr = {
   scAudioDelay: 'Piste audio plus tôt / plus tard',
   scSpeed: 'Vitesse de lecture − / + 0,25×',
   scScreenshot: 'Capture d’écran',
+  scQuit: 'Quitter',
   resetSpeed: 'Revenir à la vitesse normale (×1)',
   // Updater (#63)
   updateAvailable: 'Version {version} disponible — cliquez pour installer',
@@ -145,6 +149,8 @@ const en: Record<MessageKey, string> = {
   clearQueue: 'Clear queue',
   removeItem: 'Remove {name}',
   chapter: 'Chapter',
+  seekBar: 'Playback position',
+  controlsLabel: 'Playback controls',
   errLoad: 'Cannot play this file: {err}',
   dialogTitle: 'Open a video',
   dialogFilterName: 'Video',
@@ -172,6 +178,7 @@ const en: Record<MessageKey, string> = {
   playbackSpeed: 'Playback speed: ×{value}',
   volumeLabel: 'Volume',
   kbdSpace: 'Space',
+  kbdEscape: 'Esc',
   helpTitle: 'Shortcuts',
   helpHint: 'Press Escape to close',
   scPlayPause: 'Play / Pause',
@@ -182,6 +189,7 @@ const en: Record<MessageKey, string> = {
   scAudioDelay: 'Audio track earlier / later',
   scSpeed: 'Playback speed − / + 0.25×',
   scScreenshot: 'Screenshot',
+  scQuit: 'Quit',
   resetSpeed: 'Reset to normal speed (×1)',
   updateAvailable: 'Version {version} available — click to install',
   updateReady: 'Update ready. Restart to apply?',

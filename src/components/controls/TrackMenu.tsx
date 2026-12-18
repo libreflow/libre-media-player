@@ -24,6 +24,11 @@ export function TrackMenu({ label, tracks, onSelect, onDisable, disabledSelected
     // eslint-disable-next-line react/set-state-in-effect -- deliberate: the signal must CONSUME 'open' (masking alone resurrects the menu when the overlay closes), and 'h' opening the overlay from the keyboard gives no DOM event to derive from.
     if (closeSignal) setOpen(false)
   }, [closeSignal])
+
+  useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- deliberate: an emptied track list must CONSUME 'open', otherwise the menu silently reappears on the next file that has tracks again.
+    if (tracks.length === 0) setOpen(false)
+  }, [tracks.length])
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {

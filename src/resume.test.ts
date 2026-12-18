@@ -8,11 +8,17 @@ const memory = new Map<string, string>()
 
 vi.mock('@tauri-apps/api/path', () => ({
   appConfigDir: vi.fn(async () => '/mock-config/'),
-  join: vi.fn(async (...parts: string[]) => parts.join('/')),
+  // Collapse duplicate slashes: appConfigDir() already ends with '/', so a
+  // naive parts.join('/') would build '/mock-config//resume.json' and the
+  // mocked fs (keyed on '/mock-config/resume.json') would report missing.
+  join: vi.fn(async (...parts: string[]) => parts.join('/').replace(/\/{2,}/g, '/')),
+}))
+
+vi.mock('./fsExists', () => ({
+  pathExists: vi.fn(async (p: string) => memory.has(p)),
 }))
 
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async (p: string) => memory.has(p)),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async (p: string) => {
     if (!memory.has(p)) throw new Error('not found')
@@ -23,7 +29,7 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   }),
 }))
 
-import { __resetResumeCacheForTests, getResumePosition, saveResumePosition } from './resume'
+import { __resetResumeCacheForTests, getResumePosition, getResumeTracks, saveResumePosition } from './resume'
 
 const PATH = 'C:/movies/film.mkv'
 
@@ -95,5 +101,36 @@ describe('saveResumePosition / getResumePosition', () => {
     const raw = (resumeKey != null ? memory.get(resumeKey) : '') ?? ''
     expect(raw).not.toContain('deleted.mkv')
     expect(raw).toContain('film.mkv')
+  })
+  // Le validate du store doit rejeter les entrées mal formées UNE PAR UNE
+  // (fichier édité à la main / écriture partielle) sans jeter tout le map.
+  it('drops malformed entries individually and keeps well-formed ones', async () => {
+    memory.set(
+      '/mock-config/resume.json',
+      JSON.stringify({
+        [PATH]: { position: '50', duration: 100, updatedAt: 1 }, // position non numérique -> drop
+        'C:/movies/nulldur.mkv': { position: 10, duration: null, updatedAt: 1 }, // duration null -> drop
+        'C:/movies/badsid.mkv': { position: 10, duration: 100, updatedAt: 1, sid: 3 }, // sid non string -> drop
+        'C:/movies/ok.mkv': { position: 42, duration: 600, updatedAt: 2, sid: '1', aid: '2' }, // OK
+        'C:/movies/noupdated.mkv': { position: 7, duration: 600 }, // updatedAt manquant -> défaut, gardée
+      }),
+    )
+    __resetResumeCacheForTests()
+    await expect(getResumePosition(PATH)).resolves.toBeNull()
+    await expect(getResumePosition('C:/movies/nulldur.mkv')).resolves.toBeNull()
+    await expect(getResumePosition('C:/movies/badsid.mkv')).resolves.toBeNull()
+    await expect(getResumePosition('C:/movies/ok.mkv')).resolves.toBe(42)
+    await expect(getResumePosition('C:/movies/noupdated.mkv')).resolves.toBe(7)
+    const tracks = await getResumeTracks('C:/movies/ok.mkv')
+    expect(tracks).toEqual({ sid: '1', aid: '2' })
+  })
+
+  it('rejects a top-level array or non-object entirely', async () => {
+    memory.set('/mock-config/resume.json', JSON.stringify([{ position: 5, duration: 10 }]))
+    __resetResumeCacheForTests()
+    await expect(getResumePosition(PATH)).resolves.toBeNull()
+    memory.set('/mock-config/resume.json', '"just a string"')
+    __resetResumeCacheForTests()
+    await expect(getResumePosition(PATH)).resolves.toBeNull()
   })
 })

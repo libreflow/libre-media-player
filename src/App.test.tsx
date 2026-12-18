@@ -21,21 +21,26 @@ vi.mock('tauri-plugin-libmpv-api', () => ({
     propertyListener = cb
     return () => { propertyListener = null }
   }),
-  command: (...args: unknown[]) => commandImpl(...args),
   setProperty: vi.fn(async () => {}),
   getProperty: vi.fn(async () => true),
   listenEvents: vi.fn(async () => () => {}),
+}))
+// mpv commands go through the app-side whitelisted wrapper now.
+vi.mock('./mpvCommand', () => ({
+  command: (...args: unknown[]) => commandImpl(...args),
 }))
 vi.mock('@tauri-apps/api/path', () => ({
   appConfigDir: vi.fn(async () => '/mock-config/'),
   join: vi.fn(async (...parts: string[]) => parts.join('/')),
 }))
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async () => false),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async () => '{}'),
   writeTextFile: vi.fn(async () => {}),
   rename: vi.fn(async () => {}),
+}))
+vi.mock('./fsExists', () => ({
+  pathExists: vi.fn(async () => false),
 }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: vi.fn(() => ({

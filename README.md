@@ -103,5 +103,39 @@ npm run tauri dev                       # application en mode dev
 npm test                                # tests frontend (Vitest)
 ```
 
-Pipeline de qualité et de release (lint, builds, bundles Linux/Windows,
-release-please) : voir `docs/RELEASE.md`.
+## Qualité & CI
+
+Toutes les commandes ci-dessous doivent passer **exactement comme en CI**
+(`.github/workflows/ci.yml`) avant toute PR :
+
+```bash
+npm run lint                          # oxlint — 0 erreur, 0 warning exigé
+./node_modules/.bin/tsc -b            # typage strict
+npm run build                         # build Vite de prod
+node scripts/check-bundle-size.mjs    # budget taille de dist/assets (400 Ko JS max)
+npm run test:coverage                 # Vitest + seuils de couverture (vitest.config.ts)
+node scripts/check-contrast.mjs       # WCAG AA sur les deux thèmes (sombre + clair)
+npm run check:consistency             # contrôles de cohérence projet
+node scripts/check-mpv-libs.mjs       # SHA256 des DLL mpv épinglées
+cargo fmt --check --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+Jobs CI :
+
+| Job | Rôle |
+| --- | --- |
+| `frontend` | lint, contraste (2 thèmes), cohérence, build, budget bundle, tests + couverture |
+| `rust` | cargo check / fmt / clippy sur Ubuntu (portabilité) |
+| `rust-windows` | cargo check / test / clippy sur Windows (cible réelle) |
+| `windows-smoke` | lance le vrai exe debug avec un WAV de test, assert vivant après 10 s (bloquant sur main, `continue-on-error` sur PR) |
+| `windows-installer` | compile l'installateur NSIS réel (bloquant sur main) |
+| `linux-bundles` | compile deb + AppImage (bloquant sur main) |
+| `audit` | `npm audit`, `cargo audit`, gitleaks (secrets) |
+| `build-release` (voir `docs/RELEASE.md`) | signe et publie via release-please + updater minisign |
+
+Toutes les actions GitHub sont épinglées par SHA. Voir `docs/ARCHITECTURE.md`
+pour la carte du code et `docs/adr/` pour les décisions structurantes.
+
+Pipeline de release (signatures, artefacts, updater) : `docs/RELEASE.md`.

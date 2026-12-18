@@ -9,10 +9,12 @@ const existsMock = vi.hoisted(() => vi.fn(async (_p: string | URL): Promise<bool
 vi.mock('tauri-plugin-libmpv-api', () => ({
   getProperty: getPropertyMock,
   setProperty: vi.fn(async () => {}),
+}))
+vi.mock('../mpvCommand', () => ({
   command: vi.fn(async () => {}),
 }))
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: existsMock,
+vi.mock('../fsExists', () => ({
+  pathExists: existsMock,
 }))
 
 import { useSubtitles } from './useSubtitles'
@@ -87,9 +89,9 @@ describe('useSubtitles visible state with sid=no', () => {
 // the same load = skip, same path in a NEW generation = re-add.
 describe('useSubtitles sidecar reload for the same path', () => {
   it('re-adds the sidecar when the same path is loaded in a new generation', async () => {
-    const fsMock = await import('@tauri-apps/plugin-fs')
-    vi.mocked(fsMock.exists).mockImplementation(async () => true)
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const fsMock = await import('../fsExists')
+    vi.mocked(fsMock.pathExists).mockImplementation(async () => true)
+    const { command } = await import('../mpvCommand')
     const commandMock = vi.mocked(command)
     commandMock.mockClear()
     // The new sidecar branch mirrors mpv's real selection: a track is
@@ -121,9 +123,9 @@ describe('useSubtitles sidecar reload for the same path', () => {
   })
 
   it('does not re-add the sidecar when onFileLoaded re-runs within the same load', async () => {
-    const fsMock = await import('@tauri-apps/plugin-fs')
-    vi.mocked(fsMock.exists).mockImplementation(async () => true)
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const fsMock = await import('../fsExists')
+    vi.mocked(fsMock.pathExists).mockImplementation(async () => true)
+    const { command } = await import('../mpvCommand')
     const commandMock = vi.mocked(command)
     commandMock.mockClear()
 
@@ -162,8 +164,8 @@ describe('useSubtitles onFileLoaded out-of-order guard', () => {
     // immediately, so A's onFileLoaded is still awaiting when B's runs.
     let resolveA: (() => void) | null = null
     const aGate = new Promise<void>((r) => { resolveA = r })
-    const fsMock = await import('@tauri-apps/plugin-fs')
-    vi.mocked(fsMock.exists).mockImplementation(async (p: string | URL) => {
+    const fsMock = await import('../fsExists')
+    vi.mocked(fsMock.pathExists).mockImplementation(async (p: string | URL) => {
       const s = String(p)
       if (s.includes('/a.')) {
         await aGate // A's sidecar discovery hangs until we release it
@@ -175,7 +177,7 @@ describe('useSubtitles onFileLoaded out-of-order guard', () => {
 
     // B has a sidecar, so onFileLoaded(B) calls loadSubtitle + setVisible.
     // Track the loadSubtitle command to know B's sidecar was loaded.
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const { command } = await import('../mpvCommand')
     const commandMock = vi.mocked(command)
     commandMock.mockClear()
     // The new sidecar branch mirrors mpv's real selection: a track is
@@ -248,7 +250,7 @@ describe('useSubtitles onFileLoaded same-path rapid reload (N3)', () => {
     let resolveFirstSubAdd: (() => void) | null = null
     const firstSubAddGate = new Promise<void>((r) => { resolveFirstSubAdd = r })
     let subAddCalls = 0
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const { command } = await import('../mpvCommand')
     const commandMock = vi.mocked(command)
     commandMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'sub-add') {
@@ -311,7 +313,7 @@ describe('useSubtitles onFileLoaded same-path rapid reload (N3)', () => {
 describe('useSubtitles sidecar dedupe and persisted selection', () => {
   it('does not re-add a sidecar mpv already auto-loaded (no duplicate track)', async () => {
     existsMock.mockImplementation(async (p: string | URL) => String(p).endsWith('/video.srt'))
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const { command } = await import('../mpvCommand')
     const commandMock = vi.mocked(command)
     commandMock.mockClear()
     // mpv's --sub-auto already put the sidecar in the track-list as an
@@ -340,7 +342,7 @@ describe('useSubtitles sidecar dedupe and persisted selection', () => {
 
   it('keeps the CC button off when a persisted sid=no was restored on reopen', async () => {
     existsMock.mockImplementation(async (p: string | URL) => String(p).endsWith('/video.srt'))
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const { command } = await import('../mpvCommand')
     const commandMock = vi.mocked(command)
     commandMock.mockClear()
     // Nothing in the track-list yet, and loadFileInner restored the user's
@@ -367,7 +369,8 @@ describe('useSubtitles sidecar dedupe and persisted selection', () => {
 
   it('selects a fresh unselected sidecar so it shows like mpv\'s own discovery', async () => {
     existsMock.mockImplementation(async (p: string | URL) => String(p).endsWith('/video.srt'))
-    const { command, setProperty } = await import('tauri-plugin-libmpv-api')
+    const { command } = await import('../mpvCommand')
+    const { setProperty } = await import('tauri-plugin-libmpv-api')
     const commandMock = vi.mocked(command)
     const setPropertyMock = vi.mocked(setProperty)
     commandMock.mockClear()
@@ -437,10 +440,10 @@ describe('useSubtitles stale refreshTracks does not overwrite newer tracks (N2)'
       throw new Error(`unexpected property: ${name}`)
     })
 
-    const fsMock = await import('@tauri-apps/plugin-fs')
+    const fsMock = await import('../fsExists')
     // No sidecars for either file: the sidecar branch is skipped and the
     // flow goes straight to refreshTracks.
-    vi.mocked(fsMock.exists).mockImplementation(async () => false)
+    vi.mocked(fsMock.pathExists).mockImplementation(async () => false)
 
     const { result } = renderHook(() => useSubtitles())
 

@@ -25,12 +25,15 @@ describe('describeLoadError', () => {
     expect(describeLoadError('error running command')).toBe(t('errCommand'))
   })
 
-  it('retombe sur un message générique incluant l’erreur brute', () => {
-    expect(describeLoadError('weird failure')).toBe(t('errLoad', { err: 'weird failure' }))
+  it('retombe sur un message générique SANS fuiter le texte brut mpv', () => {
+    // Policy (same as errors.ts userFacingMessage): unknown technical
+    // details never reach the banner.
+    expect(describeLoadError('weird failure')).toBe(t('errUnreadable'))
+    expect(describeLoadError('weird failure')).not.toContain('weird')
   })
 
   it('gère un objet non-Error', () => {
-    expect(describeLoadError(42)).toBe(t('errLoad', { err: '42' }))
+    expect(describeLoadError(42)).toBe(t('errUnreadable'))
   })
 
   it('localise les messages en locale EN', () => {

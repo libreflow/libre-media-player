@@ -49,9 +49,8 @@ describe('useUpdateCheck', () => {
   })
 
   it('reste silencieux sans mise à jour', async () => {
-    const onNotice = vi.fn()
     const onError = vi.fn()
-    const { result } = renderHook(() => useUpdateCheck(onNotice, onError))
+    const { result } = renderHook(() => useUpdateCheck(onError))
     await vi.waitFor(() => {
       expect(result.current.update).toBeNull()
     })

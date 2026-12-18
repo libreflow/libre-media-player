@@ -56,6 +56,7 @@ export function VolumeControl({ volume, setVolume }: VolumeControlProps) {
         max={MAX_VOLUME}
         value={volume}
         onChange={(e) => setVolume(Number(e.target.value))}
+        aria-label={t('volumeLabel')}
         aria-valuetext={`${volume}%`}
         style={{ '--fill': fillPercent } as React.CSSProperties}
       />

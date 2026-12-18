@@ -65,10 +65,12 @@ vi.mock('tauri-plugin-libmpv-api', () => ({
   // permissive mock here would have hidden this exact bug, like the one
   // it replaces did.
   setProperty: setPropertyMock,
+}))
+vi.mock('./mpvCommand', () => ({
   command: vi.fn(async () => {}),
 }))
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async () => false),
+vi.mock('./fsExists', () => ({
+  pathExists: vi.fn(async () => false),
 }))
 
 import { audioTracks, countSubtitleTracks, setAudioTrack, setSubtitleTrack, subtitleTracks } from './subtitles'

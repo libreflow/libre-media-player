@@ -1,5 +1,5 @@
 
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { t, type MessageKey } from '../i18n'
 
 interface ShortcutHelpProps {
@@ -29,6 +29,24 @@ function Row({ keys, labelKey }: { keys: string[]; labelKey: MessageKey }) {
 // Escape (topmost-layer priority).
 export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
   const panelRef = useRef<HTMLDivElement | null>(null)
+  // Remember what had focus before the overlay opened and give it back on
+  // close -- otherwise focus stays on the (now unmounted) close button and
+  // falls back to <body>, losing the user's place.
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (open) {
+      // Save BEFORE moving focus: an autoFocus attribute would fire during
+      // commit, ahead of this effect, and we'd memorize the close button
+      // itself instead of the element that really had focus.
+      if (previouslyFocusedRef.current == null) {
+        previouslyFocusedRef.current = document.activeElement as HTMLElement | null
+      }
+      panelRef.current?.querySelector('button')?.focus()
+    } else {
+      previouslyFocusedRef.current?.focus()
+      previouslyFocusedRef.current = null
+    }
+  }, [open])
   if (!open) return null
 
   // Focus trap: the overlay dims the app behind it, but focus could still
@@ -81,6 +99,7 @@ export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
           <Row keys={['<', '>']} labelKey="scSpeed" />
           <Row keys={['C']} labelKey="scScreenshot" />
           <Row keys={['H']} labelKey="helpTitle" />
+          <Row keys={['Ctrl', 'Q']} labelKey="scQuit" />
         </div>
         <div className="shortcuts-help__hint">{t('helpHint')}</div>
         <button
@@ -88,9 +107,9 @@ export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
           className="icon-btn shortcuts-help__close"
           aria-label={t('close')}
           onClick={onClose}
-          // Focus starts inside the dialog (before, Tab wandered through
-          // the controls BEHIND the dimmed backdrop).
-          autoFocus
+          // No autoFocus: it fires during commit, before the [open] effect
+          // can save the previously focused element. The effect focuses this
+          // button manually instead (and still keeps Tab trapped inside).
         >
           <svg viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
             <path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" />

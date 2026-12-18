@@ -26,6 +26,10 @@ interface SeekBarProps {
 // paused, while the user is dragging (seekingRef), and when the video
 // hasn't started (timePos == null).
 export function SeekBar({ timePos, duration, seekingRef, onSeekChange, onSeekCommit, paused, visible, chapters, speed = 1 }: SeekBarProps) {
+  // Live streams report duration = Infinity: clamp to a finite value so the
+  // range input's max, the fill %, the hover math and the chapter markers
+  // all stay computable (formatTime(Infinity) renders "--:--").
+  const safeDuration = duration != null && Number.isFinite(duration) && duration > 0 ? duration : 0
   const [displayPos, setDisplayPos] = useState<number | null>(timePos)
   // Hover preview (roadmap #61): position hovered on the track and the
   // chapter (if any) it would jump to, shown in a floating tooltip.
@@ -76,12 +80,12 @@ export function SeekBar({ timePos, duration, seekingRef, onSeekChange, onSeekCom
   // position nobody can see re-rendered this subtree at ~60fps for the
   // entire duration of every video.
   useEffect(() => {
-    if (!visible || paused || timePos == null || duration == null || duration <= 0) return
+    if (!visible || paused || timePos == null || safeDuration <= 0) return
     rafLastRef.current = performance.now()
     const tick = (now: number) => {
       if (!seekingRef.current && !pausedRef.current && timePosRef.current != null) {
         const dur = durationRef.current
-        if (dur != null && dur > 0) {
+        if (dur != null && Number.isFinite(dur) && dur > 0) {
           // Wall-clock delta scaled by the playback speed: at 2x the
           // position advances twice as fast between two mpv ticks, and an
           // unscaled glide visibly jumps back into sync every tick.
@@ -97,18 +101,38 @@ export function SeekBar({ timePos, duration, seekingRef, onSeekChange, onSeekCom
     }
     rafRef.current = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafRef.current)
-  }, [visible, paused, timePos, duration, seekingRef, speed])
+  }, [visible, paused, timePos, safeDuration, seekingRef, speed])
 
-  const fillPercent = duration != null && duration > 0
-    ? `${Math.min(100, Math.max(0, ((displayPos ?? 0) / duration) * 100))}%`
+  // Safety net for a drag that ends outside the window (or on focus loss):
+  // the input's own mouseup/touchend then never fires and seekingRef would
+  // stay true forever, freezing the bar's follow of timePos. Commit the
+  // dragged position; onSeekCommit resets seekingRef.
+  useEffect(() => {
+    const commitIfDragging = () => {
+      if (seekingRef.current && displayPosRef.current != null) {
+        onSeekCommit(displayPosRef.current)
+      }
+    }
+    window.addEventListener('pointerup', commitIfDragging)
+    window.addEventListener('pointercancel', commitIfDragging)
+    window.addEventListener('blur', commitIfDragging)
+    return () => {
+      window.removeEventListener('pointerup', commitIfDragging)
+      window.removeEventListener('pointercancel', commitIfDragging)
+      window.removeEventListener('blur', commitIfDragging)
+    }
+  }, [seekingRef, onSeekCommit])
+
+  const fillPercent = safeDuration > 0
+    ? `${Math.min(100, Math.max(0, ((displayPos ?? 0) / safeDuration) * 100))}%`
     : '0%'
 
   // Maps a pointer x within the track to a time value.
   const posFromClientX = (clientX: number): number | null => {
     const rect = trackRef.current?.getBoundingClientRect()
-    if (!rect || rect.width === 0 || duration == null || duration <= 0) return null
+    if (!rect || rect.width === 0 || safeDuration <= 0) return null
     const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
-    return ratio * duration
+    return ratio * safeDuration
   }
 
   const currentChapter = chapterAt(chapters, displayPos)
@@ -137,7 +161,7 @@ export function SeekBar({ timePos, duration, seekingRef, onSeekChange, onSeekCom
           type="range"
           className="seek-bar"
           min={0}
-          max={duration ?? 0}
+          max={safeDuration}
           step={0.1}
           value={displayPos ?? 0}
           style={{ '--fill': fillPercent } as React.CSSProperties}
@@ -146,7 +170,7 @@ export function SeekBar({ timePos, duration, seekingRef, onSeekChange, onSeekCom
           // lets screen readers announce the formatted time instead of a
           // raw second count.
           aria-valuetext={formatTime(displayPos)}
-          aria-label={t('play')}
+          aria-label={t('seekBar')}
           onChange={(e) => {
             seekingRef.current = true
             const v = Number(e.target.value)
@@ -170,7 +194,9 @@ export function SeekBar({ timePos, duration, seekingRef, onSeekChange, onSeekCom
           <span
             key={`chapter-${i}-${c.time}`}
             className="seek-chapter"
-            style={{ left: duration != null && duration > 0 ? `${(c.time / duration) * 100}%` : undefined }}
+            // Clamp into the track: corrupt metadata can put a chapter past
+            // the duration, which would draw the marker outside the bar.
+            style={{ left: safeDuration > 0 ? `${Math.min(100, Math.max(0, (c.time / safeDuration) * 100))}%` : undefined }}
           />
         ))}
         {hover && (
@@ -181,12 +207,12 @@ export function SeekBar({ timePos, duration, seekingRef, onSeekChange, onSeekCom
               // Pixel clamp when the widths are known; percentage fallback
               // for the first move after mount (and jsdom).
               left:
-                duration != null && duration > 0 && hover.trackWidth > 0 && hover.tipWidth > 0
+                safeDuration > 0 && hover.trackWidth > 0 && hover.tipWidth > 0
                   ? `${Math.min(
                       hover.trackWidth - hover.tipWidth / 2,
-                      Math.max(hover.tipWidth / 2, (hover.pos / duration) * hover.trackWidth),
+                      Math.max(hover.tipWidth / 2, (hover.pos / safeDuration) * hover.trackWidth),
                     )}px`
-                  : `${Math.min(98, Math.max(2, (hover.pos / (duration ?? 1)) * 100))}%`,
+                  : `${Math.min(98, Math.max(2, (hover.pos / (safeDuration || 1)) * 100))}%`,
             }}
           >
             <span className="seek-hover__time">{formatTime(hover.pos)}</span>

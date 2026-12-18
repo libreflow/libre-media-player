@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
     }
   },
   "bundle": {
@@ -130,7 +130,8 @@
     },
     "android": {
       "debugApplicationIdSuffix": ".debug"
-    }
+    },
+    "createUpdaterArtifacts": true
   },
   "plugins": {
     "updater": {
@@ -139,7 +140,7 @@
       "endpoints": [
         "https://github.com/libreflow/libre-media-player/releases/latest/download/latest.json"
       ],
-      "pubkey": ""
+      "pubkey": "RWQnIKcjc2BCIjYkQNywHMMsqmVGmsFFEl+TozmjPi/dXgmM+XbKvc86"
     }
   }
 }

@@ -3,8 +3,10 @@
 // banners). mpv error strings are stable command-line diagnostics
 // ("Failed to open", "error running command"...); matching on known
 // substrings keeps the mapping testable without a running mpv. Anything
-// unrecognized falls back to a generic localized message that still
-// includes the original error for diagnostics.
+// unrecognized falls back to a generic localized message WITHOUT the raw
+// technical text: the UI never leaks mpv internals (the same policy as
+// errors.ts's userFacingMessage); the raw error stays available on the
+// thrown value's `cause` for logs.
 
 import { t } from './i18n'
 
@@ -22,7 +24,9 @@ export function describeLoadError(err: unknown): string {
   if (raw.includes('error running command') || raw.includes('error running property')) {
     return t('errCommand')
   }
-  return t('errLoad', { err: raw })
+  // Unknown error: generic message, no raw mpv text in the UI.
+  void raw
+  return t('errUnreadable')
 }
 
 // Describes an mpv end-file failure (reason === 'error') in terms the user

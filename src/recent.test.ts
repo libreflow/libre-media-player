@@ -16,9 +16,11 @@ vi.mock('@tauri-apps/api/path', () => ({
   ),
 }))
 
+vi.mock('./fsExists', () => ({
+  pathExists: vi.fn(async (p: string) => p.endsWith('/') || memory.has(p)),
+}))
+
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  // Directories (trailing slash) always exist in this mock filesystem.
-  exists: vi.fn(async (p: string) => p.endsWith('/') || memory.has(p)),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async (p: string) => {
     if (!memory.has(p)) throw new Error('not found')

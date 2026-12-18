@@ -4,13 +4,15 @@ import { loadSettings, updateSettings } from '../settings'
 import { setLocale, t, type Locale } from '../i18n'
 
 // App-level preferences shared by the updater and language hooks (roadmap
-// #63/#64): loads the persisted locale once on mount so the UI renders in
-// the user's language from the first paint.
+// #63/#64).
 export function useLocale() {
   // The locale lives in React state (mirroring i18n's module-level value):
   // setLocale() alone mutates a module variable and triggers no re-render,
   // so the UI used to stay in the old language until some unrelated state
   // change happened to re-render the tree.
+  // Note: the FIRST paint is always FR -- the persisted locale is only known
+  // after the async settings read and there is no synchronous store to peek
+  // at; the persisted locale applies as soon as that read lands.
   const [locale, setLocaleState] = useState<Locale>('fr')
 
   useEffect(() => {
@@ -41,7 +43,7 @@ export function useLocale() {
 // exposes a silent download+install action. The check is best-effort: on
 // dev builds, unsigned releases or offline machines it resolves to
 // "no update" without any error banner noise.
-export function useUpdateCheck(onNotice: (msg: string) => void, onError: (msg: string) => void) {
+export function useUpdateCheck(onError: (msg: string) => void) {
   const [update, setUpdate] = useState<Update | null>(null)
   const [installing, setInstalling] = useState(false)
   // Set once downloadAndInstall succeeds: the prompt must switch from
@@ -70,13 +72,15 @@ export function useUpdateCheck(onNotice: (msg: string) => void, onError: (msg: s
     try {
       await update.downloadAndInstall()
       setInstalled(true)
-      onNotice(t('updateReady'))
+      // No onNotice here: App already renders a dedicated role="status"
+      // prompt for `installed` -- announcing the same text through the
+      // transient notice slot would show it twice.
     } catch (e) {
       onError(t('updateCheckFailed', { err: String(e) }))
     } finally {
       setInstalling(false)
     }
-  }, [update, installing, installed, onNotice, onError])
+  }, [update, installing, installed, onError])
 
   return { update, installing, installed, install }
 }

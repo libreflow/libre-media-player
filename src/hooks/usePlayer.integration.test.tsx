@@ -11,19 +11,24 @@ vi.mock('tauri-plugin-libmpv-api', () => ({
     propertyListener = cb
     return () => { propertyListener = null }
   }),
-  command: vi.fn(async () => {}),
   setProperty: vi.fn(async () => {}),
   getProperty: vi.fn(async () => true),
+}))
+// mpv commands go through the app-side whitelisted wrapper now.
+vi.mock('../mpvCommand', () => ({
+  command: vi.fn(async () => {}),
 }))
 vi.mock('@tauri-apps/api/path', () => ({
   appConfigDir: vi.fn(async () => '/mock-config/'),
   join: vi.fn(async (...parts: string[]) => parts.join('/')),
 }))
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async () => false),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async () => '{}'),
   writeTextFile: vi.fn(async () => {}),
+}))
+vi.mock('../fsExists', () => ({
+  pathExists: vi.fn(async () => false),
 }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: vi.fn(() => ({
@@ -114,7 +119,7 @@ describe('usePlayer + useFilePicker integration: loadFile identity stability', (
 // and never fail the load.
 describe('usePlayer loadFile: resume-seek failure does not fail the load', () => {
   it('shows no error and resolves when the resume seek is rejected by mpv', async () => {
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const { command } = await import('../mpvCommand')
     const commandMock = command as unknown as ReturnType<typeof vi.fn>
     // loadfile succeeds; only the resume seek fails (mpv not ready yet).
     commandMock.mockImplementation(async (name: string) => {
@@ -437,7 +442,7 @@ describe('usePlayer stopPlayback checkpoints the position before stopping', () =
     // The plugin-fs mock in this file has no rename export; resume.ts
     // imports it, so provide it here (the write path falls back to a
     // plain write when rename fails, which the mock also covers).
-    const { command: commandMock } = await import('tauri-plugin-libmpv-api')
+    const { command: commandMock } = await import('../mpvCommand')
     const stopCalls: string[] = []
     vi.mocked(commandMock).mockImplementation(async (name: string) => {
       if (name === 'stop') stopCalls.push(name)
@@ -447,15 +452,16 @@ describe('usePlayer stopPlayback checkpoints the position before stopping', () =
     // Track what resume.ts persisted: spy on the module's write path by
     // intercepting the settings/resume persistence through plugin-fs's
     // writeTextFile, which receives the JSON payload.
-    const fsMock = await import('@tauri-apps/plugin-fs')
+    const { pathExists } = await import('../fsExists')
     // prunedMap drops entries whose file no longer "exists"; the default
-    // exists() mock returns false for everything, which would prune the
+    // pathExists mock returns false for everything, which would prune the
     // freshly-written entry and persist an empty map.
-    vi.mocked(fsMock.exists).mockImplementation(async (p: unknown) =>
+    vi.mocked(pathExists).mockImplementation(async (p: unknown) =>
       String(p) === '/videos/movie.mkv',
     )
+    const { writeTextFile } = await import('@tauri-apps/plugin-fs')
     const writes: Array<{ path: string; contents: string }> = []
-    vi.mocked(fsMock.writeTextFile).mockImplementation(
+    vi.mocked(writeTextFile).mockImplementation(
       async (path: unknown, contents: unknown) => {
         writes.push({ path: String(path), contents: String(contents) })
       },

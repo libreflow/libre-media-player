@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_libmpv::MpvExt;
 #[cfg(windows)]
 use tauri_plugin_opener::OpenerExt;
 
@@ -112,6 +113,59 @@ async fn open_default_apps_settings() -> Result<(), String> {
     Err("Réglages des applications par défaut disponibles uniquement sur Windows".to_string())
 }
 
+// Whitelist of mpv input commands the webview may send. The plugin's own
+// `command` IPC is deliberately NOT granted to the webview (capabilities has
+// no libmpv:allow-command): mpv exposes dangerous commands such as `run`
+// (shell execution), so every command from the frontend goes through this
+// app-side gate instead. Anything outside the whitelist is rejected before
+// touching mpv.
+const MPV_ALLOWED_COMMANDS: &[&str] = &[
+    "loadfile",
+    "seek",
+    "add",
+    "stop",
+    "sub-add",
+    "screenshot-to-file",
+    "set_property",
+];
+
+fn is_mpv_command_allowed(name: &str) -> bool {
+    MPV_ALLOWED_COMMANDS.contains(&name)
+}
+
+#[tauri::command]
+async fn mpv_command(
+    window: tauri::WebviewWindow,
+    name: String,
+    args: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    if !is_mpv_command_allowed(&name) {
+        return Err(format!("commande mpv non autorisée : {name}"));
+    }
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    // The FFI call blocks the calling thread; run it on a blocking worker
+    // exactly like the plugin's own command handler does.
+    tauri::async_runtime::spawn_blocking(move || app.mpv().command(&name, &args, &label))
+        .await
+        .map_err(|e| format!("tâche mpv interrompue : {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+fn path_exists_sync(path: &str) -> bool {
+    std::path::Path::new(path).exists()
+}
+
+// Existence probe for ARBITRARY paths (screenshots next to the video, resume
+// map keys, recents, sidecar subtitles -- all can live anywhere on disk).
+// Done app-side so the webview needs no fs scope beyond $APPCONFIG: the old
+// fs:allow-exists "**" wildcard let any webview script probe the existence of
+// any file on the machine.
+#[tauri::command]
+async fn path_exists(path: String) -> Result<bool, String> {
+    Ok(path_exists_sync(&path))
+}
+
 fn focus_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -162,7 +216,24 @@ pub fn run() {
         }));
     }
 
-    builder
+    // Logging is registered on the builder (not in setup) so log lines emitted
+    // while the other plugins register are captured too. It stays enabled in
+    // PRODUCTION: without it, a bug reported by a user (file that won't play,
+    // mpv init failure, broken file association) leaves nothing to diagnose
+    // with. Debug builds keep the verbose Info level; release builds log only
+    // warnings and errors, so regular playback produces no log noise.
+    let log_level = if cfg!(debug_assertions) {
+        log::LevelFilter::Info
+    } else {
+        log::LevelFilter::Warn
+    };
+
+    let result = builder
+        .plugin(
+            tauri_plugin_log::Builder::default()
+                .level(log_level)
+                .build(),
+        )
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -174,31 +245,52 @@ pub fn run() {
         .manage(InitialFile(Mutex::new(initial_file)))
         .invoke_handler(tauri::generate_handler![
             get_initial_file,
-            open_default_apps_settings
+            open_default_apps_settings,
+            mpv_command,
+            path_exists
         ])
-        .setup(|app| {
-            // Logging stays enabled in PRODUCTION too: without it, a bug
-            // reported by a user (file that won't play, mpv init failure,
-            // broken file association) leaves nothing to diagnose with.
-            // Debug builds keep the verbose Info level; release builds log
-            // only warnings and errors (the diagnostics that matter), so
-            // regular playback produces no log noise.
-            let level = if cfg!(debug_assertions) {
-                log::LevelFilter::Info
-            } else {
-                log::LevelFilter::Warn
-            };
-            app.handle()
-                .plugin(tauri_plugin_log::Builder::default().level(level).build())?;
-            Ok(())
-        })
-        .run(tauri::generate_context!())
-        .expect("error while building tauri application");
+        .run(tauri::generate_context!());
+
+    // Not .expect(): a panic here is invisible in release builds
+    // (windows_subsystem = "windows" hides the console window), so the
+    // failure would look like the app silently not starting. Log + exit.
+    if let Err(e) = result {
+        log::error!("error while building tauri application: {e}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mpv_command_whitelist_allows_only_the_safe_commands() {
+        for cmd in [
+            "loadfile",
+            "seek",
+            "add",
+            "stop",
+            "sub-add",
+            "screenshot-to-file",
+            "set_property",
+        ] {
+            assert!(is_mpv_command_allowed(cmd), "{cmd} should be allowed");
+        }
+        // `run` executes a shell command through mpv -- the exact reason the
+        // webview never gets the raw plugin command IPC.
+        for cmd in ["run", "quit", "playlist-clear", "loadlist", ""] {
+            assert!(!is_mpv_command_allowed(cmd), "{cmd} must be rejected");
+        }
+    }
+
+    #[test]
+    fn path_exists_sync_reports_missing_and_present_paths() {
+        assert!(!path_exists_sync(
+            "C:\\definitely\\not\\a\\real\\path-9f3b2c\\file.mkv"
+        ));
+        assert!(path_exists_sync("."));
+    }
 
     #[test]
     fn is_video_path_matches_every_supported_extension_case_insensitively() {

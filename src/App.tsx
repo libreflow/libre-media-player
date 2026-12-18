@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { command, getProperty } from 'tauri-plugin-libmpv-api'
+import { getProperty } from 'tauri-plugin-libmpv-api'
+import { command } from './mpvCommand'
 import { usePlayer } from './hooks/usePlayer'
 import { useKeyboardShortcuts, useFullscreen, useControlsVisibility } from './hooks/useShortcuts'
 import { useFilePicker } from './hooks/useFilePicker'
@@ -28,6 +29,11 @@ function App() {
   // Generic OSD for one-shot confirmations (screenshot, update prompt).
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Seek OSD state, declared BEFORE showNotice (which clears it) so the
+  // callback's closure never references a binding declared later.
+  const [seekOsd, setSeekOsd] = useState<{ delta: number; at: number | null; seq: number } | null>(null)
+  const seekOsdSeqRef = useRef(0)
+  const seekOsdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const showNotice = useCallback((msg: string, ms = 2500) => {
     // The notice and the seek OSD share the same on-screen slot -- clear
     // the other so rapid keypresses never paint two overlapping pills.
@@ -131,7 +137,9 @@ function App() {
     loadFile,
     loadInFlightRef: player.loadInFlightRef,
     hasMedia: player.filename != null,
-    stopPlayback: () => void player.stopPlayback(),
+    // stopPlayback can reject (command('stop') while mpv shuts down) --
+    // swallow so this fire-and-forget wrapper never leaks a rejection.
+    stopPlayback: () => void player.stopPlayback().catch(() => {}),
     onError,
   })
   useFileAssociation({
@@ -145,14 +153,12 @@ function App() {
   // On-screen display for arrow-key seeks: shows "+10s" / "-10s" with the
   // resulting position, fading out after a short delay. Repeated presses
   // within the window just restart the timer (and re-render the text).
-  const [seekOsd, setSeekOsd] = useState<{ delta: number; at: number | null; seq: number } | null>(null)
+  // (seekOsd state + refs live above showNotice.)
   // Monotonic id for the seek OSD's React key: the former composite key
   // (delta + at) collided (delta=11/at=5 === delta=1/at=15 -> unwanted
   // remount) and repeated identical seeks produced the SAME key so the
   // pop-in animation never replayed -- the OSD looked dead while its
   // timer restarted.
-  const seekOsdSeqRef = useRef(0)
-  const seekOsdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const seekBy = useCallback((delta: number) => {
     // Fire-and-forget, but swallow rejections: a failed seek (e.g. mpv busy)
     // must not surface as an unhandled rejection.
@@ -211,7 +217,7 @@ function App() {
   }, [player.pausedRef, player.togglePause, flashPause])
 
   // Auto-update (roadmap #63): a found update shows a clickable notice.
-  const { update, installing, installed, install } = useUpdateCheck(showNotice, onError)
+  const { update, installing, installed, install } = useUpdateCheck(onError)
   // Session-scoped dismiss: the prompt otherwise sat over the media at
   // EVERY launch until the update -- with no way to put it away.
   const [updateDismissed, setUpdateDismissed] = useState(false)
@@ -346,7 +352,7 @@ function App() {
       )}
       <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
       {update != null && !installed && !updateDismissed && (
-        <div className="seek-osd seek-osd--update" onClick={(e) => e.stopPropagation()}>
+        <div className="seek-osd seek-osd--update seek-osd--clickable" onClick={(e) => e.stopPropagation()}>
           <button
             type="button"
             className="seek-osd__action"

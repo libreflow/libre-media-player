@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { MAX_VOLUME, SPEED_STEP } from '../utils'
 import { userFacingMessage } from '../errors'
@@ -91,6 +91,14 @@ export function useKeyboardShortcuts(opts: {
       // Let Space activate a focused button natively instead of also firing
       // the play/pause shortcut (double action on a single keypress).
       if (e.code === 'Space' && e.target instanceof HTMLButtonElement) return
+      // Ctrl/Cmd+Q quitte l'application. close() passe par l'événement
+      // close-requested, donc le checkpoint de position de reprise
+      // (useResumePosition) s'exécute avant la fermeture réelle.
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyQ') {
+        e.preventDefault()
+        void getCurrentWindow().close()
+        return
+      }
       // Route letters through e.code (the PHYSICAL key, layout-independent)
       // instead of e.key (the layout-produced character): matching e.key
       // made every letter shortcut hostage to the keyboard layout, working
@@ -274,19 +282,24 @@ function letterShortcut(e: KeyboardEvent): string | null {
 
 export function useFullscreen(onError: (msg: string) => void) {
   const [isFullscreen, setIsFullscreen] = useState(false)
+  // Mirror read by toggleFullscreen: two rapid toggles used to both await
+  // the same async isFullscreen() reading and apply the same target twice.
+  const isFullscreenRef = useRef(false)
+  useEffect(() => {
+    isFullscreenRef.current = isFullscreen
+  }, [isFullscreen])
 
   const toggleFullscreen = useCallback(() => {
     const win = getCurrentWindow()
-    void win.isFullscreen().then((fs) => {
-      // Only flip the React state after the window confirms the change --
-      // an optimistic flip used to leave the button icon stale when
-      // setFullscreen itself failed (the state claimed fullscreen while
-      // the window wasn't).
-      void win
-        .setFullscreen(!fs)
-        .then(() => setIsFullscreen(!fs))
-        .catch((e) => onError(userFacingMessage(t('errFullscreenBad'), e).message))
-    })
+    const target = !isFullscreenRef.current
+    // Only flip the React state after the window confirms the change --
+    // an optimistic flip used to leave the button icon stale when
+    // setFullscreen itself failed (the state claimed fullscreen while
+    // the window wasn't).
+    void win
+      .setFullscreen(target)
+      .then(() => setIsFullscreen(target))
+      .catch((e) => onError(userFacingMessage(t('errFullscreenBad'), e).message))
   }, [onError])
 
   // Keep the React state in sync when fullscreen is toggled from outside
@@ -323,8 +336,9 @@ export function useControlsVisibility() {
 
   // --controls-hide-delay (index.css) is the single source of truth for
   // how long the controls linger; jsdom (tests) returns '' and falls back
-  // to the 2600 that CSS documents anyway.
-  const hideDelayMs = (() => {
+  // to the 2600 that CSS documents anyway. Computed ONCE via useMemo --
+  // App re-renders on every mpv tick, an IIFE here re-read the CSS each time.
+  const hideDelayMs = useMemo(() => {
     const raw = getComputedStyle(document.documentElement)
       .getPropertyValue('--controls-hide-delay')
       .trim()
@@ -333,7 +347,7 @@ export function useControlsVisibility() {
     // coincidence.
     const parsed = parseFloat(raw)
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 2600
-  })()
+  }, [])
 
   const scheduleHideControls = useCallback(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current)

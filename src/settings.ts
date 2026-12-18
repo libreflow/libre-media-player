@@ -1,4 +1,5 @@
 import { createJsonStore } from './jsonStore'
+import { MAX_VOLUME } from './utils'
 
 // User preferences persisted across sessions. Kept intentionally tiny --
 // new keys must default to a value that preserves current behavior when the
@@ -25,11 +26,21 @@ export const DEFAULTS: Settings = {
   preferredAudioLang: 'any',
 }
 
+// Langue de l'OS au premier lancement (fichier absent ou illisible):
+// navigator.language reflète la langue système dans la WebView2, aucune
+// permission IPC requise. Une préférence explicitement enregistrée gagne
+// toujours (le validate ci-dessous la conserve) -- la détection ne s'applique
+// qu'au fallback, jamais par-dessus un choix de l'utilisateur.
+export function detectOsLocale(): Settings['locale'] {
+  const lang = (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'fr').toLowerCase()
+  return lang.startsWith('en') ? 'en' : 'fr'
+}
+
 // Persistence (cache + serialized writes + atomic write + corrupt-file
 // fallback) is shared with resume.ts and recent.ts through jsonStore.ts.
 const store = createJsonStore<Settings>({
   fileName: 'settings.json',
-  fallback: () => ({ ...DEFAULTS }),
+  fallback: () => ({ ...DEFAULTS, locale: detectOsLocale() }),
   // Validate per key: a syntactically valid but semantically wrong value
   // (hand-edited file, partial write, older schema) must fall back to the
   // default for THAT key only, not poison the whole object -- e.g. a
@@ -39,7 +50,11 @@ const store = createJsonStore<Settings>({
     if (typeof parsed !== 'object' || parsed === null) return null
     const raw = parsed as Partial<Record<keyof Settings, unknown>>
     return {
-      volume: typeof raw.volume === 'number' && Number.isFinite(raw.volume) ? raw.volume : DEFAULTS.volume,
+      // Clamp into the slider/mpv range: a hand-edited "volume": 9999 used
+      // to be applied verbatim at startup and pushed the slider out of range.
+      volume: typeof raw.volume === 'number' && Number.isFinite(raw.volume)
+        ? Math.min(MAX_VOLUME, Math.max(0, Math.round(raw.volume)))
+        : DEFAULTS.volume,
       shuffle: typeof raw.shuffle === 'boolean' ? raw.shuffle : DEFAULTS.shuffle,
       repeat: typeof raw.repeat === 'boolean' ? raw.repeat : DEFAULTS.repeat,
       locale: raw.locale === 'fr' || raw.locale === 'en' ? raw.locale : DEFAULTS.locale,

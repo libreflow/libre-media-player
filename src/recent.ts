@@ -1,4 +1,4 @@
-import { exists } from '@tauri-apps/plugin-fs'
+import { pathExists } from './fsExists'
 import { createJsonStore } from './jsonStore'
 
 // Recently opened files, persisted as a small ordered list in a dedicated
@@ -57,7 +57,9 @@ export async function addRecentFile(path: string, name: string): Promise<RecentL
   try {
     const next = await store.mutate((list) => [
       { path, name, openedAt: Date.now() },
-      ...list.filter((e) => e.path !== path),
+      // Dedup case-insensitively: the same file reached via the dialog vs
+      // drag-drop vs open-with can differ in drive-letter case on Windows.
+      ...list.filter((e) => e.path.toLowerCase() !== path.toLowerCase()),
     ].slice(0, MAX_RECENT_FILES))
     return next
   } catch {
@@ -74,7 +76,7 @@ export async function pruneRecentFiles(): Promise<RecentList> {
       const probed = await Promise.all(
         list.map(async (entry) => {
           try {
-            return (await exists(entry.path)) ? entry : null
+            return (await pathExists(entry.path)) ? entry : null
           } catch {
             return entry
           }

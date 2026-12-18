@@ -1,5 +1,6 @@
 import { appConfigDir, join } from '@tauri-apps/api/path'
-import { exists, mkdir, readTextFile, rename, writeTextFile } from '@tauri-apps/plugin-fs'
+import { mkdir, readTextFile, rename, writeTextFile } from '@tauri-apps/plugin-fs'
+import { pathExists } from './fsExists'
 
 // Shared persistence core for the app's three small JSON files
 // (settings.json, resume.json, recent.json). Every one of them needs the
@@ -48,13 +49,19 @@ export function createJsonStore<T>(config: {
 }): JsonStore<T> {
   let cachedPath: string | null = null
   let cached: T | null = null
+  let readPromise: Promise<T> | null = null
   let writeChain: Promise<unknown> = Promise.resolve()
 
   async function filePath(): Promise<string> {
     if (cachedPath) return cachedPath
     const dir = await appConfigDir()
-    if (!(await exists(dir))) {
+    // TOCTOU-safe: mkdir(recursive) is idempotent, so just try it and only
+    // fail if the dir still isn't there afterwards (e.g. permission error) --
+    // probing exists() first races a concurrent creator.
+    try {
       await mkdir(dir, { recursive: true })
+    } catch {
+      if (!(await pathExists(dir))) throw new Error(`impossible de créer ${dir}`)
     }
     cachedPath = await join(dir, config.fileName)
     return cachedPath
@@ -63,7 +70,7 @@ export function createJsonStore<T>(config: {
   async function rawRead(): Promise<T> {
     try {
       const path = await filePath()
-      if (await exists(path)) {
+      if (await pathExists(path)) {
         const parsed: unknown = JSON.parse(await readTextFile(path))
         const valid = config.validate(parsed)
         if (valid !== null) return valid
@@ -74,9 +81,17 @@ export function createJsonStore<T>(config: {
     return await config.fallback()
   }
 
-  async function read(): Promise<T> {
-    if (cached === null) cached = await rawRead()
-    return cached
+  function read(): Promise<T> {
+    if (cached !== null) return Promise.resolve(cached)
+    // Dedup concurrent first reads: two read() calls before the cache is
+    // populated used to hit the disk twice, and a mutate() landing in that
+    // window read the still-empty cache.
+    readPromise ??= rawRead().then((value) => {
+      cached = value
+      readPromise = null
+      return value
+    })
+    return readPromise
   }
 
   // Atomic write: temp + rename within one filesystem. Falls back to a
@@ -117,6 +132,7 @@ export function createJsonStore<T>(config: {
     resetCacheForTests() {
       cached = null
       cachedPath = null
+      readPromise = null
       writeChain = Promise.resolve()
     },
   }

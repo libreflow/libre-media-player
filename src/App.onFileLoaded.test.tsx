@@ -18,10 +18,12 @@ vi.mock('tauri-plugin-libmpv-api', () => ({
   init: vi.fn(async () => 'main'),
   destroy: vi.fn(async () => {}),
   observeProperties: vi.fn(async () => () => {}),
-  command: vi.fn(async () => {}),
   setProperty: vi.fn(async () => {}),
   getProperty: vi.fn(async () => true),
   listenEvents: vi.fn(async () => () => {}),
+}))
+vi.mock('./mpvCommand', () => ({
+  command: vi.fn(async () => {}),
 }))
 
 vi.mock('@tauri-apps/api/path', () => ({
@@ -29,11 +31,13 @@ vi.mock('@tauri-apps/api/path', () => ({
   join: vi.fn(async (...parts: string[]) => parts.join('/')),
 }))
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async () => false),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async () => '{}'),
   writeTextFile: vi.fn(async () => {}),
   rename: vi.fn(async () => {}),
+}))
+vi.mock('./fsExists', () => ({
+  pathExists: vi.fn(async () => false),
 }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: vi.fn(() => ({

@@ -19,28 +19,27 @@ du projet).
 
 ## Étapes restantes avant la première release publique
 
-### 1. Générer la clé minisign de l'updater
+### 1. Clé minisign de l'updater — ✅ configurée
 
-L'updater exige une paire de clés minisign ; la clé publique doit figurer
-dans `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`, **vide
-pour l'instant**) et la clé privée dans les secrets du dépôt.
+La paire minisign a été générée avec :
 
 ```bash
 npx @tauri-apps/cli signer generate -w ~/.tauri/lmp.key
 ```
 
-Puis :
-
-- Secrets GitHub à configurer (Settings > Secrets > Actions) :
+- La **clé publique** est renseignée dans `plugins.updater.pubkey` de
+  `src-tauri/tauri.conf.json` (sans elle, la vérification de signature de
+  l'updater échoue systématiquement et aucune mise à jour ne peut être
+  authentifiée).
+- La **clé privée** est stockée UNIQUEMENT dans les secrets GitHub Actions
+  du dépôt (jamais dans le code) :
   - `TAURI_SIGNING_PRIVATE_KEY` — contenu du fichier `.key`
-  - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — phrase secrète (peut être vide,
-    mais le secret doit exister)
-- Copier la **clé publique** (`.key.pub`) dans
-  `plugins.updater.pubkey` de `src-tauri/tauri.conf.json`.
+  - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — phrase secrète (vide ici, mais
+    le secret doit exister)
 
 ⚠️ La clé privée ne doit jamais être committée. Si la clé est perdue, les
 installations existantes ne pourront plus se mettre à jour — gardez une
-copie hors ligne.
+copie hors ligne (hors dépôt).
 
 ### 2. Couper la première release
 
@@ -70,6 +69,17 @@ Le job `linux-bundles` produit un deb + AppImage à chaque push sur main
 - vérifier la lecture réelle avec le `libmpv` système ;
 - décider si ces artefacts sont publiés dans les releases (aujourd'hui
   seul l'installateur Windows l'est).
+
+## Écart connu : signature Authenticode (Windows)
+
+L'updater vérifie la signature **minisign** des artefacts (clé publique dans
+`tauri.conf.json`), mais l'exe/installeur lui-même n'est **pas signé
+Authenticode** : il faut un certificat de signature de code Windows (payant,
+ou via un service type Azure Trusted Signing) renseigné dans les secrets du
+dépôt (`TAURI_SIGNING_CERTIFICATE` + mot de passe) pour que
+`build-release` l'embarque. Sans cela, le SmartScreen de Windows affiche un
+avertissement au premier lancement — l'app reste parfaitement fonctionnelle
+et l'intégrité des mises à jour est déjà garantie par minisign.
 
 ## Ce qui est déjà en place
 

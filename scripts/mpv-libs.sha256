@@ -1,0 +1,9 @@
+# SHA256 des DLL mpv embarquées (src-tauri/lib/), téléchargées par
+# `tauri-plugin-libmpv-api setup-lib` depuis les releases amont
+# (nini22P/libmpv-wrapper + zhongfly/mpv-winbuild).
+# Vérifiées en CI par scripts/check-mpv-libs.mjs : si une release amont est
+# déplacée/compromise, le hash change et le build échoue au lieu de shipper
+# une DLL modifiée. Pour monter de version : relancer setup-lib, puis
+# `sha256sum src-tauri/lib/*.dll > scripts/mpv-libs.sha256` et committer.
+47e91ba3beb236414e1567e6c87d4f99b664ec1de9823f837fbdf90e197df0dc  src-tauri/lib/libmpv-2.dll
+0d5adead5f175c55e0790a80924ec0a2636f72e3675c79a6d9d9568b2ed2384a  src-tauri/lib/libmpv-wrapper.dll

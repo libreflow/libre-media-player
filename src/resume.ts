@@ -1,4 +1,4 @@
-import { exists } from '@tauri-apps/plugin-fs'
+import { pathExists } from './fsExists'
 import { createJsonStore } from './jsonStore'
 
 // Below this many seconds from the start, resuming is pointless -- just
@@ -26,8 +26,31 @@ type ResumeMap = Record<string, ResumeEntry>
 const store = createJsonStore<ResumeMap>({
   fileName: 'resume.json',
   fallback: () => ({}),
-  validate: (parsed) =>
-    typeof parsed === 'object' && parsed !== null ? (parsed as ResumeMap) : null,
+  // Validate EVERY entry, not just the top-level shape: a hand-edited or
+  // partially-written file with `position: "50"` used to flow straight into
+  // getResumePosition's numeric comparisons (NaN comparisons are always
+  // false) and then into command('seek', ["50", ...]) with 5 useless
+  // retries. Malformed entries are dropped individually.
+  validate: (parsed) => {
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const out: ResumeMap = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value !== 'object' || value === null) continue
+      const e = value as Record<string, unknown>
+      if (typeof e.position !== 'number' || !Number.isFinite(e.position)) continue
+      if (typeof e.duration !== 'number' || !Number.isFinite(e.duration)) continue
+      if (e.sid !== undefined && typeof e.sid !== 'string') continue
+      if (e.aid !== undefined && typeof e.aid !== 'string') continue
+      out[key] = {
+        position: e.position,
+        duration: e.duration,
+        updatedAt: typeof e.updatedAt === 'number' && Number.isFinite(e.updatedAt) ? e.updatedAt : Date.now(),
+        ...(typeof e.sid === 'string' ? { sid: e.sid } : {}),
+        ...(typeof e.aid === 'string' ? { aid: e.aid } : {}),
+      }
+    }
+    return out
+  },
 })
 
 // Test-only escape hatch: drops the store's caches so the next read
@@ -49,7 +72,7 @@ async function prunedMap(map: ResumeMap): Promise<ResumeMap> {
     Object.entries(map).map(async ([filePath, entry]) => {
       let fileExists = true
       try {
-        fileExists = await exists(filePath)
+        fileExists = await pathExists(filePath)
       } catch {
         fileExists = true
       }

@@ -15,7 +15,9 @@ name = "libre_media_player_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7.1", features = [] }
+# Same major as the `tauri` crate below -- a drift between build script and
+# runtime versions is a classic source of subtle behavior differences.
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
 serde_json = "1.0"
@@ -34,3 +36,9 @@ winreg = "0.56.0"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.5.2"
+
+# Hardened release profile: smaller/faster installer, no debug symbols.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

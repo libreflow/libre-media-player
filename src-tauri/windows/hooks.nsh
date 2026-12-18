@@ -44,7 +44,9 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  DeleteRegKey SHCTX "Software\Clients\Media\Libre Media Player"
+  ; /r: the key has subkeys (Capabilities, Capabilities\FileAssociations) --
+  ; without /r NSIS silently fails to delete it and leaves registry residue.
+  DeleteRegKey /r SHCTX "Software\Clients\Media\Libre Media Player"
   DeleteRegValue SHCTX "Software\RegisteredApplications" "Libre Media Player"
   DeleteRegKey SHCTX "Software\Microsoft\Windows\CurrentVersion\App Paths\${MAINBINARYNAME}.exe"
 !macroend

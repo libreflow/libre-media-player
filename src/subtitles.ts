@@ -1,5 +1,6 @@
-import { exists } from '@tauri-apps/plugin-fs'
-import { command, getProperty, setProperty, type MpvFormat } from 'tauri-plugin-libmpv-api'
+import { pathExists } from './fsExists'
+import { getProperty, setProperty, type MpvFormat } from 'tauri-plugin-libmpv-api'
+import { command } from './mpvCommand'
 import { splitPath, swapExtension } from './utils'
 
 // Subtitle extensions mpv can load as external sidecar files.
@@ -28,7 +29,7 @@ function subtitleCandidates(videoPath: string): string[] {
 // candidate priority order) wins.
 export async function findSidecarSubtitle(videoPath: string): Promise<string | null> {
   const candidates = subtitleCandidates(videoPath)
-  const results = await Promise.all(candidates.map((c) => exists(c).catch(() => false)))
+  const results = await Promise.all(candidates.map((c) => pathExists(c).catch(() => false)))
   const index = results.indexOf(true)
   return index === -1 ? null : candidates[index]
 }
@@ -118,7 +119,12 @@ export async function externalSubtitleTrackId(path: string): Promise<number | nu
     const external = await getTrackField<boolean>(i, 'external', 'flag')
     if (external !== true) continue
     const filename = await getTrackField<string>(i, 'external-filename', 'string')
-    if (filename == null || filename.toLowerCase() !== path.toLowerCase()) continue
+    // Normalize BOTH case and separators: mpv may report external-filename
+    // with forward slashes (C:/V/movie.srt) while the video path arrives
+    // with backslashes -- comparing raw strings would miss the match and
+    // sub-add the same sidecar twice.
+    const norm = (p: string) => p.replaceAll('\\', '/').toLowerCase()
+    if (filename == null || norm(filename) !== norm(path)) continue
     const id = await getTrackField<number>(i, 'id', 'int64')
     if (id != null) return id
   }

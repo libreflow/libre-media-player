@@ -35,13 +35,16 @@ export function userFacingMessage(
   // catches e.g. "error running command", which used to swallow every track
   // or subtitle failure emitted by the mpv wrapper and claim the FILE was
   // unreadable instead.
+  // Patterns are anchored on word boundaries: unanchored /sid/i matched
+  // "consider", /track/i matched any sentence containing "track", etc.,
+  // mislabeling unrelated technical errors as subtitle/track failures.
   const known: Array<[RegExp, MessageKey]> = [
-    [/init|initialize|mpv/i, 'errInitEngine'],
-    [/sub-?title|sid/i, 'errSubtitlesBad'],
-    [/track/i, 'errTrackBad'],
-    [/fullscreen/i, 'errFullscreenBad'],
-    [/dialog/i, 'errDialogBad'],
-    [/error running command|command (failed|not found)|no such file|doesn'?t exist|not found|access is denied|permission/i, 'errUnreadable'],
+    [/mpv|initiali[sz]e/i, 'errInitEngine'],
+    [/\bsid\b|\bsub-?titles?\b/i, 'errSubtitlesBad'],
+    [/\btrack(-list)?\b/i, 'errTrackBad'],
+    [/\bfullscreen\b/i, 'errFullscreenBad'],
+    [/\bdialog\b/i, 'errDialogBad'],
+    [/error running command|command (failed|not found)|no such file|doesn'?t exist|\bnot found\b|access is denied|\bpermission/i, 'errUnreadable'],
   ]
   for (const [pattern, key] of known) {
     if (pattern.test(detail)) return new UserFacingError(t(key), e)

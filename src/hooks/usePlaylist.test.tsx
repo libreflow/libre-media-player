@@ -23,11 +23,14 @@ vi.mock('../settings', () => ({
   updateSettings: updateSettingsMock,
 }))
 vi.mock('tauri-plugin-libmpv-api', () => ({
-  command: vi.fn(async () => {}),
   listenEvents: vi.fn(async (cb: (e: { event: string; reason?: string }) => void) => {
     mpvEventsCb = cb
     return () => { mpvEventsCb = null }
   }),
+}))
+// mpv commands now go through the app-side whitelisted wrapper.
+vi.mock('../mpvCommand', () => ({
+  command: vi.fn(async () => {}),
 }))
 
 import { usePlaylist } from './usePlaylist'

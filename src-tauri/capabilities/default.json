@@ -1,17 +1,19 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "enables the default permissions",
+  "description": "Default permissions for the main window, kept deliberately minimal. The webview gets NO libmpv:allow-command (mpv commands go through the app-side whitelisted `mpv_command` Rust command, so dangerous mpv commands like `run` are unreachable), NO opener openUrl (the Rust side opens ms-settings: itself via OpenerExt, which is not subject to webview capabilities), and NO fs:allow-exists wildcard (arbitrary-path existence probes go through the app-side `path_exists` command). fs reads/writes stay confined to $APPCONFIG.",
   "windows": [
     "main"
   ],
   "permissions": [
     "core:default",
     "core:window:allow-set-fullscreen",
-    "core:window:allow-destroy",
-    "libmpv:default",
-    "dialog:default",
-    "opener:allow-open-url",
+    "core:window:allow-close",
+    "libmpv:allow-init",
+    "libmpv:allow-destroy",
+    "libmpv:allow-set-property",
+    "libmpv:allow-get-property",
+    "dialog:allow-open",
     {
       "identifier": "fs:allow-read-text-file",
       "allow": [
@@ -47,14 +49,7 @@
         }
       ]
     },
-    {
-      "identifier": "fs:allow-exists",
-      "allow": [
-        {
-          "path": "**"
-        }
-      ]
-    },
-    "updater:default"
+    "updater:allow-check",
+    "updater:allow-download-and-install"
   ]
 }
