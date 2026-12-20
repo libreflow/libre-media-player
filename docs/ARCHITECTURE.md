@@ -30,8 +30,8 @@ W:\\libre-media-player
 │   │                        # mpv_set_property (validés), path_exists (périmètre)
 │   ├── capabilities/        # permissions Tauri 2 au moindre privilège
 │   └── tauri.conf.json      # fenêtre, CSP, updater (pubkey minisign), bundle NSIS
-├── scripts/                 # check-contrast, check-bundle-size, check-mpv-libs,
-│                            # make-test-wav, check-consistency
+├── scripts/                 # fetch-mpv-libs, check-contrast, check-bundle-size,
+│                            # check-mpv-libs, make-test-wav, check-consistency
 ├── docs/adr/                # décisions structurantes (ADR-0001 mpv embarqué, ADR-0002)
 └── .github/workflows/       # ci.yml (jobs frontend/rust/rust-windows/windows-smoke/
                              # windows-installer/linux-bundles/audit), build-release.yml

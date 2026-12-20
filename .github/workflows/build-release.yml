@@ -43,7 +43,7 @@ jobs:
           echo "::error::TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets are not both set -- the updater artifacts would be unsigned or unverifiable. See docs/RELEASE.md."
           exit 1
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
       - name: Verify mpv DLL hashes against pinned SHA256
         run: node scripts/check-mpv-libs.mjs
       - name: Build NSIS installer (signed for updater)

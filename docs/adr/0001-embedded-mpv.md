@@ -19,8 +19,9 @@ transparent }` + `bundle.resources: lib/**/*`).
   codecs système.
 - + Contrôle total (propriétés observées, commandes, pistes, chapitres).
 - − Deux DLL tierces à embarquer (`src-tauri/lib/`), téléchargées par
-  `setup-lib` puis **vérifiées par SHA256 épinglés** (`scripts/mpv-libs.sha256`,
-  check CI) contre le risque de tag amont déplacé/compromis.
+  `scripts/fetch-mpv-libs.mjs` puis **vérifiées par SHA256 épinglés**
+  (`scripts/mpv-libs.sha256`, check CI) contre le risque de tag amont
+  déplacé/compromis.
 - − La webview ne doit jamais recevoir la commande mpv brute `command` (qui
   inclut `run` = shell) : whitelist côté Rust (`mpv_command` dans `lib.rs`),
   le webview passe par `src/mpvCommand.ts`.

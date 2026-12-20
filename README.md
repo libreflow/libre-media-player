@@ -52,12 +52,12 @@ les artifacts seront signés (minisign) par le workflow de release
 
 ```bash
 npm install
-npx tauri-plugin-libmpv-api setup-lib   # télécharge libmpv-2.dll + le wrapper dans src-tauri/lib/
+node scripts/fetch-mpv-libs.mjs         # télécharge les releases épinglées + vérifie leurs SHA256
 npm run tauri build -- --debug          # ou : npm run tauri dev
 ```
 
 Les DLL natives (`src-tauri/lib/`) ne sont pas versionnées (trop
-lourdes, ~100 Mo) — `setup-lib` les retélécharge à chaque nouveau clone.
+lourdes, ~100 Mo) — `fetch-mpv-libs.mjs` les retélécharge à chaque nouveau clone.
 
 ## Stack
 
@@ -98,7 +98,7 @@ ne peut faire autrement.
 
 ```bash
 npm install
-npx tauri-plugin-libmpv-api setup-lib   # requis au premier clone (DLL natives)
+node scripts/fetch-mpv-libs.mjs         # requis au premier clone (DLL natives épinglées)
 npm run tauri dev                       # application en mode dev
 npm test                                # tests frontend (Vitest)
 ```

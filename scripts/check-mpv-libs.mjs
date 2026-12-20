@@ -1,15 +1,15 @@
 // Vérifie que les DLL mpv présentes dans src-tauri/lib/ correspondent
 // exactement aux empreintes SHA256 épinglées dans scripts/mpv-libs.sha256.
-// Appelé en CI juste après `tauri-plugin-libmpv-api setup-lib` (qui télécharge
-// depuis des tags flottants amont) : déjoué si une release amont est déplacée
-// ou compromise. Exits non-zero avec un message clair sinon.
+// Appelé en CI juste après `scripts/fetch-mpv-libs.mjs`, qui télécharge des
+// releases et archives épinglées : déjoué si une DLL extraite est modifiée ou
+// compromise. Exits non-zero avec un message clair sinon.
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-// scripts/mpv-libs.sha256 pins the Windows DLLs only. Linux/macOS setup-lib
-// downloads a platform wrapper instead, so requiring those DLLs here would
-// break clean non-Windows CI checkouts before cargo check even starts.
+// scripts/mpv-libs.sha256 pins the Windows DLLs only. Linux/macOS
+// fetch-mpv-libs.mjs downloads a platform wrapper instead, so requiring those
+// DLLs here would break clean non-Windows CI checkouts before cargo check.
 if (process.platform !== 'win32') {
   console.log(`mpv-libs: Windows DLL hash check skipped on ${process.platform}`)
   process.exit(0)
@@ -24,7 +24,7 @@ function fail(msg) {
   process.exit(1)
 }
 
-if (!existsSync(LIB_DIR)) fail(`src-tauri/lib/ absent -- lancer d'abord "tauri-plugin-libmpv-api setup-lib"`)
+if (!existsSync(LIB_DIR)) fail(`src-tauri/lib/ absent -- lancer d'abord "node scripts/fetch-mpv-libs.mjs"`)
 if (!existsSync(PIN_FILE)) fail('scripts/mpv-libs.sha256 absent')
 
 const pins = new Map()

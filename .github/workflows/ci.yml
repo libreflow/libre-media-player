@@ -49,7 +49,7 @@ jobs:
         with:
           node-version: 22
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
       - name: Verify mpv DLL hashes against pinned SHA256
         run: node scripts/check-mpv-libs.mjs
       - name: cargo check
@@ -84,7 +84,7 @@ jobs:
         with:
           node-version: 22
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
       - name: Verify mpv DLL hashes against pinned SHA256
         run: node scripts/check-mpv-libs.mjs
       - name: cargo check
@@ -128,9 +128,9 @@ jobs:
         # APPIMAGE_EXTRACT_AND_RUN: linuxdeploy's AppImage can't use FUSE in
         # this runner environment (no libfuse2), extract-and-run instead.
         # -c override: bundle.resources (lib/**/*) targets the Windows mpv
-        # wrapper DLLs downloaded by setup-lib; on Linux mpv is the system
+        # wrapper DLLs downloaded by fetch-mpv-libs.mjs; on Linux mpv is the system
         # libmpv, so the bundles must not embed them (and the glob would
-        # fail outright since setup-lib never ran here).
+        # fail outright since fetch-mpv-libs.mjs never ran here).
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npx tauri build -c '{"bundle":{"resources":[]}}'
@@ -166,7 +166,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
       - name: Verify mpv DLL hashes against pinned SHA256
         run: node scripts/check-mpv-libs.mjs
       - name: Build NSIS installer
@@ -200,7 +200,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
       - name: Verify mpv DLL hashes against pinned SHA256
         run: node scripts/check-mpv-libs.mjs
       - name: Build debug exe
