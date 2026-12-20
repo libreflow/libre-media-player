@@ -2,15 +2,14 @@
 // the real work (it renders the displayed frame, subtitles included); this
 // module computes the destination path and derives the mpv arguments.
 
-import { splitPath } from './utils'
+import { basename, splitPath } from './utils'
 
-// Builds the PNG destination path: next to the video by default, or in
-// the OS Pictures folder when configured. Name is "<video>.<n>.png" with a
-// monotonic n: mpv's screenshot-to-file overwrites an existing file (mpv
-// manual), so the first free index wins to keep every previous capture.
-// The in-memory `existing` set covers captures made during THIS session;
-// `fileExists` probes the disk so a PNG left by a previous run is skipped
-// too instead of being overwritten.
+// Builds the PNG destination path: next to the video. Name is
+// "<video>.<n>.png" with a monotonic n. mpv may overwrite an existing file,
+// so the first free index wins; the Rust command also rejects an existing
+// destination. The in-memory `existing` set covers captures made during THIS
+// session; `fileExists` probes the disk so a PNG left by a previous run is
+// skipped too instead of being overwritten.
 export async function screenshotPath(
   videoPath: string,
   existing: Set<string>,
@@ -27,4 +26,8 @@ export async function screenshotPath(
     path = `${base}.${n}.png`
   }
   return path
+}
+
+export function screenshotFileName(videoPath: string): string {
+  return `${basename(videoPath)}.png`
 }

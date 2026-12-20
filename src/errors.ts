@@ -39,11 +39,15 @@ export function userFacingMessage(
   // "consider", /track/i matched any sentence containing "track", etc.,
   // mislabeling unrelated technical errors as subtitle/track failures.
   const known: Array<[RegExp, MessageKey]> = [
-    [/mpv|initiali[sz]e/i, 'errInitEngine'],
     [/\bsid\b|\bsub-?titles?\b/i, 'errSubtitlesBad'],
     [/\btrack(-list)?\b/i, 'errTrackBad'],
     [/\bfullscreen\b/i, 'errFullscreenBad'],
     [/\bdialog\b/i, 'errDialogBad'],
+    // Engine failures BEFORE the generic file/command pattern: a detail like
+    // "libmpv not found" (missing DLL) contains "not found" and must map to
+    // the init message, not "file unreadable". Avoid a bare `mpv` pattern,
+    // which would mislabel unrelated playback errors as init failures.
+    [/\binit|\blibmpv\b/i, 'errInitEngine'],
     [/error running command|command (failed|not found)|no such file|doesn'?t exist|\bnot found\b|access is denied|\bpermission/i, 'errUnreadable'],
   ]
   for (const [pattern, key] of known) {
