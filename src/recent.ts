@@ -93,6 +93,16 @@ export async function pruneRecentFiles(): Promise<RecentList> {
   }
 }
 
+export async function removeRecentFile(filePath: string): Promise<void> {
+  try {
+    await store.mutate((list) => list.filter(
+      (entry) => entry.path.toLowerCase() !== filePath.toLowerCase(),
+    ))
+  } catch {
+    // Best-effort; the in-memory removal still applies in the hook.
+  }
+}
+
 export async function clearRecentFiles(): Promise<void> {
   try {
     await store.mutate(() => [])

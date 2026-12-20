@@ -105,8 +105,14 @@ export function useKeyboardShortcuts(opts: {
       // on QWERTY but silently broken on layouts where those keys produce
       // a different character or sit behind a dead key. Physical-key
       // matching is layout-independent by construction. Ignore chords so
-      // an OS/extension modifier shortcut is never hijacked.
-      if (e.ctrlKey || e.altKey || e.metaKey) return
+      // an OS/extension modifier shortcut is never hijacked. AltGr on Windows
+      // AZERTY is reported as Ctrl+Alt (or Alt alone) for the physical bracket
+      // keys; those layout-specific shortcuts must remain reachable.
+      const isAltGrBracket =
+        (e.code === 'BracketLeft' || e.code === 'BracketRight') &&
+        e.altKey &&
+        !e.metaKey
+      if ((e.ctrlKey || e.altKey || e.metaKey) && !isAltGrBracket) return
       // The help overlay is MODAL: while it is open every other shortcut
       // would act on the video BEHIND the dimmed backdrop (space pausing
       // the film, 'c' writing a PNG, 'l' opening the queue invisibly) --
@@ -282,24 +288,43 @@ function letterShortcut(e: KeyboardEvent): string | null {
 
 export function useFullscreen(onError: (msg: string) => void) {
   const [isFullscreen, setIsFullscreen] = useState(false)
-  // Mirror read by toggleFullscreen: two rapid toggles used to both await
-  // the same async isFullscreen() reading and apply the same target twice.
   const isFullscreenRef = useRef(false)
+  const requestRef = useRef(0)
   useEffect(() => {
     isFullscreenRef.current = isFullscreen
   }, [isFullscreen])
 
   const toggleFullscreen = useCallback(() => {
     const win = getCurrentWindow()
+    const request = ++requestRef.current
     const target = !isFullscreenRef.current
+    // Reserve the target synchronously. Otherwise two toggles before the
+    // first promise/render both read the same old value and request the
+    // same state instead of toggling twice.
+    isFullscreenRef.current = target
     // Only flip the React state after the window confirms the change --
     // an optimistic flip used to leave the button icon stale when
     // setFullscreen itself failed (the state claimed fullscreen while
-    // the window wasn't).
+    // the window wasn't). Ignore superseded completions so they cannot
+    // overwrite the latest requested state.
     void win
       .setFullscreen(target)
-      .then(() => setIsFullscreen(target))
-      .catch((e) => onError(userFacingMessage(t('errFullscreenBad'), e).message))
+      .then(() => {
+        if (request === requestRef.current) setIsFullscreen(target)
+      })
+      .catch((e) => {
+        if (request !== requestRef.current) return
+        // The native state may have changed despite the rejection. Read it
+        // back instead of guessing whether the previous target was applied.
+        void win.isFullscreen()
+          .then((actual) => {
+            if (request !== requestRef.current) return
+            isFullscreenRef.current = actual
+            setIsFullscreen(actual)
+          })
+          .catch(() => {})
+        onError(userFacingMessage(t('errFullscreenBad'), e).message)
+      })
   }, [onError])
 
   // Keep the React state in sync when fullscreen is toggled from outside
@@ -313,8 +338,13 @@ export function useFullscreen(onError: (msg: string) => void) {
     // always accompanies a fullscreen transition, so re-reading the real
     // state on every resize keeps the icon honest.
     const unlistenPromise = getCurrentWindow().onResized(() => {
+      // A native resize supersedes any pending toggle completion.
+      requestRef.current += 1
       void getCurrentWindow().isFullscreen().then(
-        (fs) => setIsFullscreen(fs),
+        (fs) => {
+          isFullscreenRef.current = fs
+          setIsFullscreen(fs)
+        },
         () => {},
       )
     })

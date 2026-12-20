@@ -21,6 +21,20 @@ interface ResumeEntry {
 
 type ResumeMap = Record<string, ResumeEntry>
 
+// Windows paths are case-insensitive and accept both separator styles. Use
+// one canonical key so reopening the same file with different casing does not
+// create a second resume entry or lose the saved position.
+function resumeKey(filePath: string): string {
+  const windowsPath = /^[A-Za-z]:/.test(filePath) || filePath.includes('\\') || filePath.startsWith('//')
+  return windowsPath ? filePath.replaceAll('\\', '/').toLowerCase() : filePath
+}
+
+function findResumeKey(map: ResumeMap, filePath: string): string | null {
+  if (map[filePath]) return filePath
+  const wanted = resumeKey(filePath)
+  return Object.keys(map).find((key) => resumeKey(key) === wanted) ?? null
+}
+
 // Persistence (cache + serialized writes + atomic write + corrupt-file
 // fallback) is shared through jsonStore.ts.
 const store = createJsonStore<ResumeMap>({
@@ -87,14 +101,16 @@ async function prunedMap(map: ResumeMap): Promise<ResumeMap> {
 // finished).
 export async function getResumeTracks(filePath: string): Promise<{ sid?: string; aid?: string } | null> {
   const map = await store.read()
-  const entry = map[filePath]
+  const key = findResumeKey(map, filePath)
+  const entry = key == null ? undefined : map[key]
   if (!entry) return null
   return { sid: entry.sid, aid: entry.aid }
 }
 
 export async function getResumePosition(filePath: string): Promise<number | null> {
   const map = await store.read()
-  const entry = map[filePath]
+  const key = findResumeKey(map, filePath)
+  const entry = key == null ? undefined : map[key]
   if (!entry) return null
   if (entry.position < MIN_RESUMABLE_SECONDS) return null
   if (entry.duration > 0 && entry.position / entry.duration >= FINISHED_THRESHOLD) return null
@@ -114,18 +130,19 @@ export async function saveResumePosition(
 ): Promise<void> {
   try {
     await store.mutate((map) => {
+      const key = findResumeKey(map, filePath) ?? filePath
       if (position < MIN_RESUMABLE_SECONDS || (duration > 0 && position / duration >= FINISHED_THRESHOLD)) {
         // Clean up a stale entry once the file has been watched to the end,
         // so re-opening it later starts fresh instead of re-seeking to 100%.
-        if (!map[filePath]) return map // nothing to clean: no write
+        if (!map[key]) return map // nothing to clean: no write
         const next = { ...map }
-        delete next[filePath]
+        delete next[key]
         return next
       }
-      const isNewEntry = map[filePath] == null
+      const isNewEntry = map[key] == null
       const entryMap: ResumeMap = {
         ...map,
-        [filePath]: {
+        [key]: {
           position,
           duration,
           updatedAt: Date.now(),

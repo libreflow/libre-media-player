@@ -10,6 +10,7 @@ use tauri_plugin_opener::OpenerExt;
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "webm", "m4v", "flv", "wmv", "ts", "mpg", "mpeg",
 ];
+const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub", "idx"];
 
 fn is_video_path(arg: &str) -> bool {
     let lower = arg.to_lowercase();
@@ -24,10 +25,17 @@ fn is_video_path(arg: &str) -> bool {
 // second launch attempt; either way, the first argument that looks like a
 // video path (not a flag, not something else) is what we want.
 fn find_video_arg(args: &[String]) -> Option<String> {
-    args.iter().skip(1).find(|a| is_video_path(a)).cloned()
+    args.iter()
+        .skip(1)
+        .find(|a| !a.starts_with('-') && is_video_path(a))
+        .cloned()
 }
 
 struct InitialFile(Mutex<Option<String>>);
+
+// The last successfully loaded media path is kept app-side so screenshot and
+// sidecar probes can be tied to the file the user actually opened.
+struct CurrentMedia(Mutex<Option<String>>);
 
 // Read (not consumed) by the frontend on startup: the initial OS-launch
 // file must stay queryable idempotently, because the webview can be
@@ -126,44 +134,506 @@ const MPV_ALLOWED_COMMANDS: &[&str] = &[
     "stop",
     "sub-add",
     "screenshot-to-file",
-    "set_property",
 ];
 
 fn is_mpv_command_allowed(name: &str) -> bool {
     MPV_ALLOWED_COMMANDS.contains(&name)
 }
 
+fn finite_json_number(value: &serde_json::Value) -> bool {
+    value.as_f64().is_some_and(|number| number.is_finite())
+}
+
+fn json_number_in_range(value: &serde_json::Value, min: f64, max: f64) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|number| number.is_finite() && number >= min && number <= max)
+}
+
+fn valid_path_string(path: &str) -> bool {
+    !path.is_empty() && !path.contains('\0') && path.len() <= 32_768
+}
+
+fn valid_path_value(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(valid_path_string)
+}
+
+fn has_parent_traversal(path: &str) -> bool {
+    path.replace('\\', "/")
+        .split('/')
+        .any(|component| component == "..")
+}
+
+fn comparable_path(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    let trimmed = if normalized.len() > 1 {
+        normalized.trim_end_matches('/')
+    } else {
+        normalized.as_str()
+    };
+    trimmed.to_lowercase()
+}
+
+fn path_is_within(path: &str, directory: &std::path::Path) -> bool {
+    if has_parent_traversal(path) {
+        return false;
+    }
+    let candidate = comparable_path(path);
+    let base = comparable_path(&directory.to_string_lossy());
+    if base.is_empty() {
+        return false;
+    }
+    if candidate == base {
+        return true;
+    }
+    if base == "/" {
+        return candidate.starts_with('/');
+    }
+    candidate
+        .strip_prefix(&base)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn path_parts(path: &str) -> Option<(String, String)> {
+    let normalized = path.replace('\\', "/");
+    if let Some(slash) = normalized.rfind('/') {
+        Some((
+            normalized[..=slash].to_string(),
+            normalized[slash + 1..].to_string(),
+        ))
+    } else {
+        // Relative CLI paths such as `movie.mkv` have no directory component;
+        // treat them as sharing the current directory with `movie.srt`.
+        Some((String::new(), normalized))
+    }
+}
+
+fn media_stem(name: &str) -> Option<&str> {
+    if name.is_empty() {
+        return None;
+    }
+    match name.rfind('.') {
+        Some(0) => None,
+        Some(dot) => Some(&name[..dot]),
+        None => Some(name),
+    }
+}
+
+fn screenshot_destination_allowed(current: &str, destination: &str) -> bool {
+    if !valid_path_string(current)
+        || !valid_path_string(destination)
+        || has_parent_traversal(current)
+        || has_parent_traversal(destination)
+    {
+        return false;
+    }
+    let Some((current_dir, current_name)) = path_parts(current) else {
+        return false;
+    };
+    let Some((destination_dir, destination_name)) = path_parts(destination) else {
+        return false;
+    };
+    if comparable_path(&current_dir) != comparable_path(&destination_dir) {
+        return false;
+    }
+    let Some(current_stem) = media_stem(&current_name) else {
+        return false;
+    };
+    let destination_name = destination_name.to_lowercase();
+    let Some(destination_base) = destination_name.strip_suffix(".png") else {
+        return false;
+    };
+    let Some(suffix) = destination_base.strip_prefix(&current_stem.to_lowercase()) else {
+        return false;
+    };
+    suffix.strip_prefix('.').is_some_and(|number| {
+        !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+            && number.parse::<u32>().is_ok_and(|number| number > 0)
+    })
+}
+
+fn sidecar_path_allowed(current: &str, candidate: &str) -> bool {
+    if !valid_path_string(current)
+        || !valid_path_string(candidate)
+        || has_parent_traversal(current)
+        || has_parent_traversal(candidate)
+    {
+        return false;
+    }
+    let Some((current_dir, current_name)) = path_parts(current) else {
+        return false;
+    };
+    let Some((candidate_dir, candidate_name)) = path_parts(candidate) else {
+        return false;
+    };
+    if comparable_path(&current_dir) != comparable_path(&candidate_dir) {
+        return false;
+    }
+    let Some((_, extension)) = candidate_name.rsplit_once('.') else {
+        return false;
+    };
+    if !SUBTITLE_EXTENSIONS.contains(&extension.to_lowercase().as_str()) {
+        return false;
+    }
+    let Some(current_stem) = media_stem(&current_name) else {
+        return false;
+    };
+    candidate_name
+        .to_lowercase()
+        .starts_with(&format!("{}.", current_stem.to_lowercase()))
+}
+
+fn path_exists_request_allowed(
+    path: &str,
+    config_dir: Option<&std::path::Path>,
+    current_media: Option<&str>,
+) -> bool {
+    if !valid_path_string(path) || has_parent_traversal(path) {
+        return false;
+    }
+    if config_dir.is_some_and(|directory| path_is_within(path, directory)) {
+        return true;
+    }
+    // Recents and resume entries may refer to older media files, including
+    // relative paths supplied on the CLI. Other arbitrary files are not.
+    if is_video_path(path) {
+        return true;
+    }
+    let Some(current) = current_media else {
+        return false;
+    };
+    sidecar_path_allowed(current, path) || screenshot_destination_allowed(current, path)
+}
+
+fn current_media_path(state: &CurrentMedia) -> Result<Option<String>, String> {
+    state
+        .0
+        .lock()
+        .map(|guard| guard.clone())
+        .map_err(|_| "état mpv indisponible".to_string())
+}
+
+fn set_current_media(state: &CurrentMedia, path: Option<String>) -> Result<(), String> {
+    let mut guard = state
+        .0
+        .lock()
+        .map_err(|_| "état mpv indisponible".to_string())?;
+    *guard = path;
+    Ok(())
+}
+
+fn valid_screenshot_path(value: &serde_json::Value) -> bool {
+    valid_path_value(value)
+        && value
+            .as_str()
+            .is_some_and(|path| path.to_lowercase().ends_with(".png"))
+}
+
+fn ensure_screenshot_destination_free(destination: &str) -> Result<(), String> {
+    match std::fs::metadata(destination) {
+        Ok(_) => Err("la destination de capture existe déjà".to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("impossible de vérifier la capture : {error}")),
+    }
+}
+
+// Validate the arguments as well as the command name. A name-only whitelist
+// still lets a compromised webview pass arbitrary properties to `add`, choose
+// a non-PNG screenshot destination, or add unexpected arguments to `stop`.
+fn validate_mpv_command(name: &str, args: &[serde_json::Value]) -> Result<(), String> {
+    if !is_mpv_command_allowed(name) {
+        return Err(format!("commande mpv non autorisée : {name}"));
+    }
+    let valid = match name {
+        "loadfile" => args.len() == 1 && valid_path_value(&args[0]),
+        "seek" => {
+            args.len() == 2
+                && finite_json_number(&args[0])
+                && matches!(args[1].as_str(), Some("absolute") | Some("relative"))
+        }
+        "add" => {
+            args.len() == 2
+                && matches!(args[0].as_str(), Some("audio-delay") | Some("sub-delay"))
+                && finite_json_number(&args[1])
+        }
+        "stop" => args.is_empty(),
+        "sub-add" => {
+            (args.len() == 1 || args.len() == 2)
+                && valid_path_value(&args[0])
+                && args
+                    .get(1)
+                    .is_none_or(|value| matches!(value.as_str(), Some("auto") | Some("no")))
+        }
+        "screenshot-to-file" => {
+            args.len() == 2
+                && valid_screenshot_path(&args[0])
+                && matches!(args[1].as_str(), Some("subtitles"))
+        }
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("arguments mpv invalides pour {name}"))
+    }
+}
+
 #[tauri::command]
 async fn mpv_command(
     window: tauri::WebviewWindow,
+    current_media: tauri::State<'_, CurrentMedia>,
     name: String,
     args: Vec<serde_json::Value>,
 ) -> Result<(), String> {
-    if !is_mpv_command_allowed(&name) {
-        return Err(format!("commande mpv non autorisée : {name}"));
+    validate_mpv_command(&name, &args)?;
+    let current = current_media_path(&current_media)?;
+    match name.as_str() {
+        "sub-add" => {
+            let Some(current) = current.as_deref() else {
+                return Err("aucune vidéo courante pour sub-add".to_string());
+            };
+            let candidate = args[0]
+                .as_str()
+                .ok_or_else(|| "chemin de sous-titre invalide".to_string())?;
+            if !sidecar_path_allowed(current, candidate) {
+                return Err("sous-titre hors du dossier de la vidéo".to_string());
+            }
+        }
+        "screenshot-to-file" => {
+            let Some(current) = current.as_deref() else {
+                return Err("aucune vidéo courante pour la capture".to_string());
+            };
+            let destination = args[0]
+                .as_str()
+                .ok_or_else(|| "destination de capture invalide".to_string())?;
+            if !screenshot_destination_allowed(current, destination) {
+                return Err("capture hors du dossier de la vidéo".to_string());
+            }
+        }
+        _ => {}
+    }
+    let loaded_path = if name == "loadfile" {
+        args.first()
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let clear_media = name == "stop";
+    let screenshot_destination = if name == "screenshot-to-file" {
+        args.first()
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    // The FFI call and the destination check block on slow network shares;
+    // keep both on a blocking worker. mpv overwrites existing screenshots,
+    // so checking only in the webview would leave a race/overwrite bypass.
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(destination) = screenshot_destination {
+            ensure_screenshot_destination_free(&destination)?;
+        }
+        app.mpv()
+            .command(&name, &args, &label)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|e| format!("tâche mpv interrompue : {e}"))?;
+    if result.is_ok() {
+        if let Some(path) = loaded_path {
+            set_current_media(&current_media, Some(path))?;
+        }
+        if clear_media {
+            set_current_media(&current_media, None)?;
+        }
+    }
+    result
+}
+
+// Only scalar properties used by the UI are readable. In particular, `node`
+// is never exposed: the native wrapper has crashed while decoding nested
+// track/chapter structures on some real-world files.
+fn indexed_property(name: &str, prefix: &str, field: &str) -> bool {
+    let Some(rest) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some((index, actual_field)) = rest.split_once('/') else {
+        return false;
+    };
+    actual_field == field
+        && !index.is_empty()
+        && index.len() <= 5
+        && index.bytes().all(|byte| byte.is_ascii_digit())
+        && index.parse::<u32>().is_ok_and(|index| index < 10_000)
+}
+
+fn property_format_allowed(name: &str, format: &str) -> bool {
+    let expected = if matches!(name, "pause" | "sub-visibility")
+        || indexed_property(name, "track-list/", "selected")
+        || indexed_property(name, "track-list/", "external")
+    {
+        "flag"
+    } else if matches!(name, "sid" | "aid" | "filename")
+        || ["type", "title", "lang", "external-filename"]
+            .iter()
+            .any(|field| indexed_property(name, "track-list/", field))
+        || indexed_property(name, "chapter-list/", "title")
+    {
+        "string"
+    } else if matches!(name, "volume" | "track-list/count")
+        || indexed_property(name, "track-list/", "id")
+    {
+        "int64"
+    } else if matches!(
+        name,
+        "time-pos" | "duration" | "speed" | "audio-delay" | "sub-delay" | "chapter-list/count"
+    ) || indexed_property(name, "chapter-list/", "time")
+    {
+        "double"
+    } else {
+        return false;
+    };
+    format == expected
+}
+
+fn valid_track_id(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|id| {
+        matches!(id, "no" | "auto")
+            || (!id.is_empty() && id.len() <= 32 && id.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+fn settable_property_value_allowed(name: &str, value: &serde_json::Value) -> bool {
+    match name {
+        "pause" | "sub-visibility" => value.is_boolean(),
+        "volume" => json_number_in_range(value, 0.0, 130.0),
+        "speed" => json_number_in_range(value, 0.25, 4.0),
+        "sid" | "aid" => valid_track_id(value),
+        "keep-open" => matches!(value.as_str(), Some("always") | Some("no")),
+        _ => false,
+    }
+}
+
+fn fixed_mpv_config() -> Result<tauri_plugin_libmpv::MpvConfig, String> {
+    // This is deliberately server-side state, not data supplied by the
+    // webview. The plugin adds the native window handle (`wid`) itself.
+    serde_json::from_value(serde_json::json!({
+        "initialOptions": {
+            "vo": "gpu-next",
+            "hwdec": "auto-safe",
+            "keep-open": "always",
+            "force-window": "yes",
+            "reset-on-next-file": "speed,audio-delay,sub-delay"
+        },
+        "observedProperties": {
+            "pause": "flag",
+            "time-pos": "double",
+            "duration": "double",
+            "filename": "string",
+            "volume": "int64",
+            "speed": "double"
+        }
+    }))
+    .map_err(|error| format!("configuration mpv invalide : {error}"))
+}
+
+#[tauri::command]
+async fn mpv_init(window: tauri::WebviewWindow) -> Result<String, String> {
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    let config = fixed_mpv_config()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.mpv()
+            .init(config, &label)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("tâche mpv interrompue : {error}"))?
+}
+
+#[tauri::command]
+async fn mpv_destroy(window: tauri::WebviewWindow) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.mpv().destroy(&label).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("tâche mpv interrompue : {error}"))?
+}
+
+#[tauri::command]
+async fn mpv_set_property(
+    window: tauri::WebviewWindow,
+    name: String,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    if !settable_property_value_allowed(&name, &value) {
+        return Err(format!("propriété mpv non autorisée : {name}"));
     }
     let app = window.app_handle().clone();
     let label = window.label().to_string();
-    // The FFI call blocks the calling thread; run it on a blocking worker
-    // exactly like the plugin's own command handler does.
-    tauri::async_runtime::spawn_blocking(move || app.mpv().command(&name, &args, &label))
-        .await
-        .map_err(|e| format!("tâche mpv interrompue : {e}"))?
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        app.mpv()
+            .set_property(&name, &value, &label)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("tâche mpv interrompue : {error}"))?
 }
 
-fn path_exists_sync(path: &str) -> bool {
-    std::path::Path::new(path).exists()
-}
-
-// Existence probe for ARBITRARY paths (screenshots next to the video, resume
-// map keys, recents, sidecar subtitles -- all can live anywhere on disk).
-// Done app-side so the webview needs no fs scope beyond $APPCONFIG: the old
-// fs:allow-exists "**" wildcard let any webview script probe the existence of
-// any file on the machine.
 #[tauri::command]
-async fn path_exists(path: String) -> Result<bool, String> {
-    Ok(path_exists_sync(&path))
+async fn mpv_get_property(
+    window: tauri::WebviewWindow,
+    name: String,
+    format: String,
+) -> Result<serde_json::Value, String> {
+    if !property_format_allowed(&name, &format) {
+        return Err(format!("propriété mpv non autorisée : {name}"));
+    }
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.mpv()
+            .get_property(name, format, &label)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("tâche mpv interrompue : {error}"))?
+}
+
+fn path_exists_sync(path: &str) -> Result<bool, String> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("impossible de vérifier {path} : {e}")),
+    }
+}
+
+// Existence probes are app-side so the webview needs no fs scope beyond
+// $APPCONFIG. The request is restricted to app config, absolute media paths
+// (for recents/resume), and sidecars/screenshots belonging to the current
+// video. This removes the old arbitrary-filesystem existence oracle.
+#[tauri::command]
+async fn path_exists(
+    window: tauri::WebviewWindow,
+    current_media: tauri::State<'_, CurrentMedia>,
+    path: String,
+) -> Result<bool, String> {
+    let config_dir = window.app_handle().path().app_config_dir().ok();
+    let current = current_media_path(&current_media)?;
+    if !path_exists_request_allowed(&path, config_dir.as_deref(), current.as_deref()) {
+        return Err("chemin hors du périmètre autorisé".to_string());
+    }
+    // Path metadata can block on slow UNC shares; keep it off the async
+    // runtime worker just like the plugin's blocking mpv command handler.
+    tauri::async_runtime::spawn_blocking(move || path_exists_sync(&path))
+        .await
+        .map_err(|e| format!("tâche de vérification interrompue : {e}"))?
 }
 
 fn focus_main_window(app: &AppHandle) {
@@ -243,10 +713,15 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_libmpv::init())
         .manage(InitialFile(Mutex::new(initial_file)))
+        .manage(CurrentMedia(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             get_initial_file,
             open_default_apps_settings,
             mpv_command,
+            mpv_init,
+            mpv_destroy,
+            mpv_set_property,
+            mpv_get_property,
             path_exists
         ])
         .run(tauri::generate_context!());
@@ -273,23 +748,274 @@ mod tests {
             "stop",
             "sub-add",
             "screenshot-to-file",
-            "set_property",
         ] {
             assert!(is_mpv_command_allowed(cmd), "{cmd} should be allowed");
         }
-        // `run` executes a shell command through mpv -- the exact reason the
-        // webview never gets the raw plugin command IPC.
-        for cmd in ["run", "quit", "playlist-clear", "loadlist", ""] {
+        // `run` executes a shell command through mpv. `set_property` is also
+        // deliberately absent: property writes have their own validated IPC.
+        for cmd in [
+            "run",
+            "quit",
+            "playlist-clear",
+            "loadlist",
+            "set_property",
+            "",
+        ] {
             assert!(!is_mpv_command_allowed(cmd), "{cmd} must be rejected");
         }
     }
 
     #[test]
+    fn mpv_command_arguments_are_validated() {
+        assert!(
+            validate_mpv_command("loadfile", &[serde_json::json!("C:/videos/movie.mkv")]).is_ok()
+        );
+        assert!(
+            validate_mpv_command(
+                "seek",
+                &[serde_json::json!(10), serde_json::json!("relative")]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mpv_command(
+                "add",
+                &[serde_json::json!("audio-delay"), serde_json::json!(0.1)]
+            )
+            .is_ok()
+        );
+        assert!(validate_mpv_command("stop", &[]).is_ok());
+        assert!(
+            validate_mpv_command(
+                "sub-add",
+                &[
+                    serde_json::json!("C:/videos/movie.srt"),
+                    serde_json::json!("auto")
+                ]
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_mpv_command(
+                "screenshot-to-file",
+                &[
+                    serde_json::json!("C:/videos/movie.1.png"),
+                    serde_json::json!("subtitles")
+                ]
+            )
+            .is_ok()
+        );
+
+        for (name, args) in [
+            ("loadfile", vec![serde_json::json!("")]),
+            ("loadfile", vec![serde_json::json!(42)]),
+            (
+                "seek",
+                vec![serde_json::json!("10"), serde_json::json!("relative")],
+            ),
+            (
+                "seek",
+                vec![
+                    serde_json::json!(10),
+                    serde_json::json!("absolute"),
+                    serde_json::json!("extra"),
+                ],
+            ),
+            (
+                "add",
+                vec![serde_json::json!("volume"), serde_json::json!(10)],
+            ),
+            ("stop", vec![serde_json::json!("unexpected")]),
+            (
+                "sub-add",
+                vec![
+                    serde_json::json!("C:/videos/movie.srt"),
+                    serde_json::json!("run"),
+                ],
+            ),
+            (
+                "screenshot-to-file",
+                vec![
+                    serde_json::json!("C:/videos/movie.txt"),
+                    serde_json::json!("subtitles"),
+                ],
+            ),
+        ] {
+            assert!(
+                validate_mpv_command(name, &args).is_err(),
+                "{name} accepted invalid arguments: {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn property_reads_are_limited_to_scalar_ui_fields() {
+        for (name, format) in [
+            ("pause", "flag"),
+            ("time-pos", "double"),
+            ("duration", "double"),
+            ("filename", "string"),
+            ("volume", "int64"),
+            ("speed", "double"),
+            ("sid", "string"),
+            ("aid", "string"),
+            ("sub-visibility", "flag"),
+            ("audio-delay", "double"),
+            ("sub-delay", "double"),
+            ("chapter-list/count", "double"),
+            ("chapter-list/0/time", "double"),
+            ("chapter-list/0/title", "string"),
+            ("track-list/count", "int64"),
+            ("track-list/0/type", "string"),
+            ("track-list/0/id", "int64"),
+            ("track-list/0/title", "string"),
+            ("track-list/0/lang", "string"),
+            ("track-list/0/selected", "flag"),
+            ("track-list/0/external", "flag"),
+            ("track-list/0/external-filename", "string"),
+        ] {
+            assert!(
+                property_format_allowed(name, format),
+                "{name} should accept {format}"
+            );
+        }
+        for (name, format) in [
+            ("track-list", "node"),
+            ("chapter-list", "node"),
+            ("track-list/0/title", "node"),
+            ("track-list/not-an-index/title", "string"),
+            ("track-list/10000/title", "string"),
+            ("track-list/0/unknown", "string"),
+            ("sid", "double"),
+            ("pause", "string"),
+            ("run", "string"),
+        ] {
+            assert!(
+                !property_format_allowed(name, format),
+                "{name}/{format} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn property_writes_validate_names_and_values() {
+        for (name, value) in [
+            ("pause", serde_json::json!(true)),
+            ("sub-visibility", serde_json::json!(false)),
+            ("volume", serde_json::json!(130)),
+            ("speed", serde_json::json!(0.25)),
+            ("sid", serde_json::json!("2")),
+            ("aid", serde_json::json!("no")),
+            ("keep-open", serde_json::json!("always")),
+        ] {
+            assert!(
+                settable_property_value_allowed(name, &value),
+                "{name} should accept {value}"
+            );
+        }
+        for (name, value) in [
+            ("pause", serde_json::json!("yes")),
+            ("volume", serde_json::json!(131)),
+            ("speed", serde_json::json!(0)),
+            ("sid", serde_json::json!({ "id": 2 })),
+            ("aid", serde_json::json!("2;run")),
+            ("keep-open", serde_json::json!("yes")),
+            ("loadfile", serde_json::json!("C:/videos/movie.mkv")),
+        ] {
+            assert!(
+                !settable_property_value_allowed(name, &value),
+                "{name} accepted invalid value {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_mpv_config_does_not_accept_a_webview_window_handle() {
+        let config = fixed_mpv_config().unwrap();
+        assert!(!config.initial_options.contains_key("wid"));
+        assert_eq!(config.observed_properties.len(), 6);
+    }
+
+    #[test]
     fn path_exists_sync_reports_missing_and_present_paths() {
-        assert!(!path_exists_sync(
-            "C:\\definitely\\not\\a\\real\\path-9f3b2c\\file.mkv"
+        assert!(!path_exists_sync("C:\\definitely\\not\\a\\real\\path-9f3b2c\\file.mkv").unwrap());
+        assert!(path_exists_sync(".").unwrap());
+    }
+
+    #[test]
+    fn path_probes_are_scoped_to_media_config_and_current_sidecars() {
+        let config = std::path::Path::new("/config");
+        assert!(path_exists_request_allowed(
+            "/config/settings.json",
+            Some(config),
+            None
         ));
-        assert!(path_exists_sync("."));
+        assert!(path_exists_request_allowed("/videos/movie.mkv", None, None));
+        assert!(path_exists_request_allowed(
+            "/videos/movie.srt",
+            None,
+            Some("/videos/movie.mkv")
+        ));
+        assert!(path_exists_request_allowed(
+            "/videos/movie.fr.srt",
+            None,
+            Some("/videos/movie.mkv")
+        ));
+        assert!(path_exists_request_allowed(
+            "/videos/movie.1.png",
+            None,
+            Some("/videos/movie.mkv")
+        ));
+        assert!(path_exists_request_allowed(
+            "C:/videos/movie.2.PNG",
+            None,
+            Some("C:/videos/movie.mkv")
+        ));
+        assert!(path_exists_request_allowed(
+            "movie.srt",
+            None,
+            Some("movie.mkv")
+        ));
+        assert!(path_exists_request_allowed(
+            "movie.1.png",
+            None,
+            Some("movie.mkv")
+        ));
+        assert!(path_exists_request_allowed(
+            "movie.srt",
+            None,
+            Some("movie")
+        ));
+        assert!(path_exists_request_allowed(
+            "movie.1.png",
+            None,
+            Some("movie")
+        ));
+
+        for path in [
+            "/etc/passwd",
+            "/videos/other.1.png",
+            "/other/movie.1.png",
+            "/videos/movie.txt",
+            "relative/file.txt",
+            "/config/../secret",
+        ] {
+            assert!(
+                !path_exists_request_allowed(path, Some(config), Some("/videos/movie.mkv")),
+                "{path} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn screenshot_destination_must_not_overwrite_an_existing_file() {
+        let missing = std::env::temp_dir().join(format!(
+            "libre-media-player-missing-{}.png",
+            std::process::id()
+        ));
+        assert!(ensure_screenshot_destination_free(&missing.to_string_lossy()).is_ok());
+        let existing = std::env::current_dir().unwrap();
+        assert!(ensure_screenshot_destination_free(&existing.to_string_lossy()).is_err());
     }
 
     #[test]
@@ -313,6 +1039,15 @@ mod tests {
             find_video_arg(&args),
             Some("C:\\videos\\movie.mkv".to_string())
         );
+    }
+
+    #[test]
+    fn find_video_arg_ignores_flags_even_with_a_video_extension() {
+        let args = vec![
+            "libre-media-player.exe".to_string(),
+            "--fake.mp4".to_string(),
+        ];
+        assert_eq!(find_video_arg(&args), None);
     }
 
     #[test]

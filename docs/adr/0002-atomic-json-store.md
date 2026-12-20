@@ -30,5 +30,7 @@ disque concurrentes avant mise en cache.
 
 ## Portée des chemins
 Les lectures/écritures du webview restent confinées à `$APPCONFIG/*`
-(capabilities). Les sondes d'existence sur chemins arbitraires (à côté des
-vidéos) passent par la commande Rust `path_exists`, pas par `fs:exists`.
+(capabilities). Les sondes d'existence passent par la commande Rust
+`path_exists`, pas par `fs:exists`, et sont limitées à `$APPCONFIG`, aux
+chemins média (recents/reprise) et aux sidecars/captures liés à la vidéo
+courante ; aucun chemin arbitraire n'est accepté.

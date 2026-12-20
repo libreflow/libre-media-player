@@ -68,15 +68,17 @@ export function createJsonStore<T>(config: {
   }
 
   async function rawRead(): Promise<T> {
-    try {
-      const path = await filePath()
-      if (await pathExists(path)) {
+    // Existence/IPC errors are not corruption and must not be converted into
+    // a cached fallback: doing so could prune or overwrite valid user data.
+    const path = await filePath()
+    if (await pathExists(path)) {
+      try {
         const parsed: unknown = JSON.parse(await readTextFile(path))
         const valid = config.validate(parsed)
         if (valid !== null) return valid
+      } catch {
+        // Corrupt/unreadable file -- the fallback below applies.
       }
-    } catch {
-      // Corrupt/unreadable file -- the fallback below applies.
     }
     return await config.fallback()
   }
@@ -86,11 +88,19 @@ export function createJsonStore<T>(config: {
     // Dedup concurrent first reads: two read() calls before the cache is
     // populated used to hit the disk twice, and a mutate() landing in that
     // window read the still-empty cache.
-    readPromise ??= rawRead().then((value) => {
-      cached = value
-      readPromise = null
-      return value
-    })
+    readPromise ??= rawRead().then(
+      (value) => {
+        cached = value
+        readPromise = null
+        return value
+      },
+      (error) => {
+        // A transient IPC failure must be retryable, not cached forever as a
+        // rejected first-read promise.
+        readPromise = null
+        throw error
+      },
+    )
     return readPromise
   }
 

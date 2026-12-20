@@ -6,7 +6,7 @@ const getPropertyMock = vi.hoisted(() => vi.fn(async (_name: string): Promise<un
 }))
 const existsMock = vi.hoisted(() => vi.fn(async (_p: string | URL): Promise<boolean> => false))
 
-vi.mock('tauri-plugin-libmpv-api', () => ({
+vi.mock('../mpvApi', () => ({
   getProperty: getPropertyMock,
   setProperty: vi.fn(async () => {}),
 }))
@@ -370,7 +370,7 @@ describe('useSubtitles sidecar dedupe and persisted selection', () => {
   it('selects a fresh unselected sidecar so it shows like mpv\'s own discovery', async () => {
     existsMock.mockImplementation(async (p: string | URL) => String(p).endsWith('/video.srt'))
     const { command } = await import('../mpvCommand')
-    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const { setProperty } = await import('../mpvApi')
     const commandMock = vi.mocked(command)
     const setPropertyMock = vi.mocked(setProperty)
     commandMock.mockClear()
@@ -471,5 +471,124 @@ describe('useSubtitles stale refreshTracks does not overwrite newer tracks (N2)'
       await aDone
     })
     expect(result.current.subTracks.map((t) => t.id)).toEqual([10, 11])
+  })
+})
+
+describe('useSubtitles same-generation reload while the first load is pending', () => {
+  it('does not let an optimistic loaded marker suppress the second sidecar load', async () => {
+    existsMock.mockImplementation(async (p: string | URL) => String(p).endsWith('/same.srt'))
+
+    let releaseFirstSubAdd: (() => void) | null = null
+    const firstSubAddGate = new Promise<void>((r) => { releaseFirstSubAdd = r })
+    let subAddCalls = 0
+    let sidecarInTrack = false
+    const { command } = await import('../mpvCommand')
+    const commandMock = vi.mocked(command)
+    commandMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'sub-add') {
+        subAddCalls++
+        if (subAddCalls === 1) await firstSubAddGate
+        sidecarInTrack = true
+      }
+    })
+    getPropertyMock.mockImplementation(async (name: string): Promise<unknown> => {
+      if (name === 'track-list/count') return sidecarInTrack ? 1 : 0
+      if (name === 'track-list/0/type') return 'sub'
+      if (name === 'track-list/0/external') return true
+      if (name === 'track-list/0/external-filename') return '/tmp/same.srt'
+      if (name === 'track-list/0/id') return 2
+      if (name === 'sid') return '1'
+      if (name === 'sub-visibility') return true
+      throw new Error(`unexpected property: ${name}`)
+    })
+
+    const { result } = renderHook(() => useSubtitles())
+    const firstDone = result.current.onFileLoaded('/tmp/same.mkv', 1)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(subAddCalls).toBe(1)
+
+    // Same path and same generation, but the first load has not finished.
+    // The second call must still be able to load the sidecar.
+    await act(async () => {
+      await result.current.onFileLoaded('/tmp/same.mkv', 1)
+    })
+    expect(subAddCalls).toBe(2)
+
+    await act(async () => {
+      releaseFirstSubAdd!()
+      await firstDone
+    })
+    expect(subAddCalls).toBe(2)
+  })
+})
+
+describe('useSubtitles track selection', () => {
+  it('activates native subtitle visibility when selecting a track', async () => {
+    existsMock.mockImplementation(async () => false)
+    getPropertyMock.mockImplementation(async (name: string): Promise<unknown> => {
+      if (name === 'track-list/count') return 1
+      if (name === 'track-list/0/type') return 'sub'
+      if (name === 'track-list/0/id') return 2
+      if (name === 'track-list/0/selected') return true
+      if (name === 'sid') return '2'
+      if (name === 'sub-visibility') return false
+      throw new Error(`unexpected property: ${name}`)
+    })
+    const { setProperty } = await import('../mpvApi')
+    const setPropertyMock = vi.mocked(setProperty)
+    setPropertyMock.mockClear()
+    const { result } = renderHook(() => useSubtitles())
+
+    await act(async () => {
+      await result.current.selectSubtrack(2)
+    })
+
+    expect(setPropertyMock).toHaveBeenCalledWith('sid', '2')
+    expect(setPropertyMock).toHaveBeenCalledWith('sub-visibility', true)
+    expect(result.current.visible).toBe(true)
+  })
+})
+
+describe('useSubtitles user-action staleness', () => {
+  it('does not apply a toggle that started on a previous file', async () => {
+    existsMock.mockImplementation(async () => false)
+    let releaseCount: (() => void) | null = null
+    let markCountStarted: (() => void) | null = null
+    const countGate = new Promise<void>((r) => { releaseCount = r })
+    const countStarted = new Promise<void>((r) => { markCountStarted = r })
+    let countCalls = 0
+    getPropertyMock.mockImplementation(async (name: string): Promise<unknown> => {
+      if (name === 'track-list/count') {
+        countCalls++
+        if (countCalls === 1) {
+          markCountStarted!()
+          await countGate
+        }
+        return 0
+      }
+      if (name === 'sid') return 'no'
+      if (name === 'sub-visibility') return false
+      throw new Error(`unexpected property: ${name}`)
+    })
+    const { setProperty } = await import('../mpvApi')
+    const setPropertyMock = vi.mocked(setProperty)
+    setPropertyMock.mockClear()
+    const { result } = renderHook(() => useSubtitles())
+
+    const togglePromise = result.current.toggle()
+    await act(async () => {
+      await countStarted
+    })
+    await act(async () => {
+      await result.current.onFileLoaded('/tmp/b.mkv')
+    })
+    await act(async () => {
+      releaseCount!()
+      await togglePromise
+    })
+
+    expect(setPropertyMock).not.toHaveBeenCalledWith('sub-visibility', expect.anything())
   })
 })

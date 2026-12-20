@@ -41,6 +41,33 @@ describe('useLocale', () => {
     expect(result.current.locale).toBe('fr')
     expect(setLocale).toHaveBeenLastCalledWith('fr')
   })
+
+  it('ne remplace pas un choix utilisateur par la lecture initiale des settings', async () => {
+    const { loadSettings } = await import('../settings')
+    const { setLocale } = await import('../i18n')
+    vi.mocked(setLocale).mockClear()
+    const settings = {
+      volume: 100,
+      shuffle: false,
+      repeat: false,
+      locale: 'fr' as const,
+      preferredAudioLang: 'any',
+    }
+    let resolveSettings!: (value: typeof settings) => void
+    vi.mocked(loadSettings).mockImplementation(() => new Promise((resolve) => {
+      resolveSettings = resolve
+    }))
+    const { result } = renderHook(() => useLocale())
+
+    act(() => result.current.switchLocale('en'))
+    await act(async () => {
+      resolveSettings(settings)
+      await Promise.resolve()
+    })
+
+    expect(result.current.locale).toBe('en')
+    expect(setLocale).not.toHaveBeenCalledWith('fr')
+  })
 })
 
 describe('useUpdateCheck', () => {
@@ -55,5 +82,28 @@ describe('useUpdateCheck', () => {
       expect(result.current.update).toBeNull()
     })
     expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('ignore les appels d’installation simultanés', async () => {
+    const { check } = await import('@tauri-apps/plugin-updater')
+    let resolveInstall!: () => void
+    const gate = new Promise<void>((resolve) => { resolveInstall = resolve })
+    const downloadAndInstall = vi.fn(() => gate)
+    vi.mocked(check).mockResolvedValue({ version: '1.2.3', downloadAndInstall } as never)
+    const { result } = renderHook(() => useUpdateCheck(vi.fn()))
+    await vi.waitFor(() => expect(result.current.update).not.toBeNull())
+
+    let first!: Promise<void>
+    let second!: Promise<void>
+    act(() => {
+      first = result.current.install()
+      second = result.current.install()
+    })
+    expect(downloadAndInstall).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveInstall()
+      await Promise.all([first, second])
+    })
   })
 })

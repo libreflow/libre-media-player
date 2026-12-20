@@ -125,6 +125,15 @@ describe('saveResumePosition / getResumePosition', () => {
     expect(tracks).toEqual({ sid: '1', aid: '2' })
   })
 
+  it('retrouve une position Windows malgré la casse et les séparateurs', async () => {
+    const original = 'C:\\Movies\\Film.mkv'
+    memory.set(original, '')
+    await saveResumePosition(original, 600, 7200, { sid: '2', aid: '3' })
+
+    await expect(getResumePosition('c:/movies/film.MKV')).resolves.toBe(600)
+    await expect(getResumeTracks('C:/MOVIES/FILM.MKV')).resolves.toEqual({ sid: '2', aid: '3' })
+  })
+
   it('rejects a top-level array or non-object entirely', async () => {
     memory.set('/mock-config/resume.json', JSON.stringify([{ position: 5, duration: 10 }]))
     __resetResumeCacheForTests()

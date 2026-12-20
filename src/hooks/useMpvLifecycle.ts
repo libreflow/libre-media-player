@@ -6,7 +6,7 @@ import {
   observeProperties,
   type MpvObservableProperty,
   type MpvEventFromProperties,
-} from 'tauri-plugin-libmpv-api'
+} from '../mpvApi'
 
 import { userFacingMessage } from '../errors'
 import { t } from '../i18n'
@@ -57,6 +57,7 @@ export function useMpvLifecycle(opts: {
   // True while a doInit cycle runs; retryInit refuses a second concurrent
   // cycle (two native init() calls are the double-click race).
   const initInFlightRef = useRef(false)
+  const destroyRequestedRef = useRef(false)
   const readyResolveRef = useRef<(() => void) | null>(null)
   // Latest callbacks via a ref (synced in an effect, not during render) so
   // doInit keeps a stable identity.
@@ -64,6 +65,16 @@ export function useMpvLifecycle(opts: {
   useEffect(() => {
     optsRef.current = opts
   })
+
+  const destroyOrphanedInit = useCallback((signal: { cancelled: boolean }) => {
+    // StrictMode installs a new signal during its immediate remount. In that
+    // case the new mount still owns the shared init promise and must keep it.
+    // On a real unmount the signal remains current, so destroy the native
+    // instance as soon as a pending init completes.
+    if (initSignalRef.current !== signal || destroyRequestedRef.current) return
+    destroyRequestedRef.current = true
+    void destroy().catch(() => {})
+  }, [])
 
   // The effect body is extracted into a retryable `doInitInner` so a failed
   // init (missing libmpv DLL, GPU init error, ...) can be retried by the user
@@ -90,12 +101,16 @@ export function useMpvLifecycle(opts: {
       })
     }
     await initPromiseRef.current
-    if (signal.cancelled) return
+    if (signal.cancelled) {
+      destroyOrphanedInit(signal)
+      return
+    }
     const unlisten = await observeProperties(OBSERVED_PROPERTIES, (event) => {
       optsRef.current.onProperty(event)
     })
     if (signal.cancelled) {
       unlisten()
+      destroyOrphanedInit(signal)
       return
     }
     observeUnlistenRef.current = unlisten
@@ -105,13 +120,16 @@ export function useMpvLifecycle(opts: {
     } catch {
       // best-effort
     }
-    if (signal.cancelled) return
+    if (signal.cancelled) {
+      destroyOrphanedInit(signal)
+      return
+    }
     setError(null)
     setReady(true)
     readyRef.current = true
     readyResolveRef.current?.()
     readyResolveRef.current = null
-  }, [])
+  }, [destroyOrphanedInit])
 
   // Wrapper around doInitInner that tracks the in-flight state so retryInit
   // can refuse to start a second concurrent init cycle.
@@ -176,10 +194,10 @@ export function useMpvLifecycle(opts: {
       // double-mount would call destroy() on an uninitialized player.
       if (readyRef.current) {
         readyRef.current = false
-        void destroy().catch(() => {})
+        destroyOrphanedInit(signal)
       }
     }
-  }, [doInit])
+  }, [doInit, destroyOrphanedInit])
 
   return { ready, error, setError, retryInit, clearError, whenReady, readyRef }
 }

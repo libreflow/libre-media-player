@@ -20,6 +20,12 @@ describe('t', () => {
     expect(t('errLoad', { err: 'oops' })).toBe('Cannot play this file: oops')
   })
 
+  it('insère littéralement les séquences de remplacement dans les chemins', () => {
+    for (const path of ["C:/$&.png", "C:/$'.png", 'C:/$` .png']) {
+      expect(t('screenshotTaken', { path })).toContain(path)
+    }
+  })
+
   it('les deux catalogues couvrent exactement les mêmes clés', () => {
     setLocale('en')
     for (const locale of LOCALES) {

@@ -14,7 +14,7 @@ let propertyListener: ((event: { name: string; data: unknown }) => void) | null 
 // swallows the event. A plain function returning a rejected promise fires
 // it reliably. Tests swap the implementation by reassigning commandImpl.
 let commandImpl: (...args: unknown[]) => Promise<void> = async () => {}
-vi.mock('tauri-plugin-libmpv-api', () => ({
+vi.mock('./mpvApi', () => ({
   init: vi.fn(async () => 'main'),
   destroy: vi.fn(async () => {}),
   observeProperties: vi.fn(async (_props: unknown, cb: (e: { name: string; data: unknown }) => void) => {
@@ -176,6 +176,42 @@ describe('App onSeekCommit swallows mpv rejections (N4)', () => {
     }
   })
 
+  it('restores the native position when an absolute seek is rejected', async () => {
+    const original = commandImpl
+    const { getProperty } = await import('./mpvApi')
+    const getPropertyMock = vi.mocked(getProperty)
+    const originalGetProperty = getPropertyMock.getMockImplementation()
+    commandImpl = async (...args: unknown[]) => {
+      const [, seekArgs] = args
+      if (Array.isArray(seekArgs) && seekArgs[1] === 'absolute') {
+        throw new Error('mpv command failed: seek')
+      }
+    }
+    getPropertyMock.mockImplementation(async (name: string) => name === 'time-pos' ? 10 : true)
+
+    try {
+      const { container, findByText } = render(<App />)
+      await findByText('Ouvrir une vidéo…')
+      await act(async () => {
+        propertyListener!({ name: 'filename', data: 'video.mkv' })
+        propertyListener!({ name: 'duration', data: 100 })
+        propertyListener!({ name: 'time-pos', data: 10 })
+      })
+      const seekBar = container.querySelector('.seek-bar') as HTMLInputElement
+
+      await act(async () => {
+        fireEvent.change(seekBar, { target: { value: '42' } })
+        fireEvent.mouseUp(seekBar)
+        await new Promise((r) => setTimeout(r, 30))
+      })
+
+      expect(Number(seekBar.value)).toBe(10)
+    } finally {
+      commandImpl = original
+      if (originalGetProperty) getPropertyMock.mockImplementation(originalGetProperty)
+    }
+  })
+
   // Meta-test: proves the unhandledRejection listener above actually fires
   // in this file's setup. Without it, a broken listener would make the
   // test above vacuously green.
@@ -198,7 +234,7 @@ describe('App onSeekCommit swallows mpv rejections (N4)', () => {
 // clicking the "+10s" OSD (or a screenshot notice) also paused the video.
 describe('App overlays do not toggle pause on click', () => {
   it('clicking the seek OSD does not call setProperty("pause", ...), clicking the video does', async () => {
-    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const { setProperty } = await import('./mpvApi')
     const setPropertyMock = vi.mocked(setProperty)
     setPropertyMock.mockClear()
 
@@ -230,5 +266,64 @@ describe('App overlays do not toggle pause on click', () => {
       fireEvent.click(container.querySelector('.player')!)
     })
     expect(setPropertyMock).toHaveBeenCalledWith('pause', expect.anything())
+  })
+
+  it('clicking a transient notice does not toggle pause', async () => {
+    const { setProperty } = await import('./mpvApi')
+    const setPropertyMock = vi.mocked(setProperty)
+    const { container, findByText } = render(<App />)
+    await findByText('Ouvrir une vidéo…')
+
+    await act(async () => {
+      propertyListener!({ name: 'filename', data: 'video.mkv' })
+      propertyListener!({ name: 'duration', data: 100 })
+      propertyListener!({ name: 'time-pos', data: 10 })
+    })
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowUp', code: 'ArrowUp' })
+    })
+
+    const notice = container.querySelector('.seek-osd[role="status"]')
+    expect(notice).not.toBeNull()
+    setPropertyMock.mockClear()
+    await act(async () => {
+      fireEvent.click(notice!)
+    })
+    expect(setPropertyMock).not.toHaveBeenCalledWith('pause', expect.anything())
+  })
+})
+
+describe('App seek commit event deduplication', () => {
+  it('issues one absolute seek when pointerup and mouseup both fire', async () => {
+    const original = commandImpl
+    const absoluteSeeks: unknown[] = []
+    commandImpl = async (...args: unknown[]) => {
+      const [name, commandArgs] = args
+      if (name === 'seek' && Array.isArray(commandArgs) && commandArgs[1] === 'absolute') {
+        absoluteSeeks.push(commandArgs)
+      }
+    }
+
+    try {
+      const { container, findByText } = render(<App />)
+      await findByText('Ouvrir une vidéo…')
+      await act(async () => {
+        propertyListener!({ name: 'filename', data: 'video.mkv' })
+        propertyListener!({ name: 'duration', data: 100 })
+        propertyListener!({ name: 'time-pos', data: 10 })
+      })
+
+      const seekBar = container.querySelector('.seek-bar') as HTMLInputElement
+      await act(async () => {
+        fireEvent.change(seekBar, { target: { value: '42' } })
+        fireEvent.pointerUp(seekBar)
+        fireEvent.mouseUp(seekBar)
+        await Promise.resolve()
+      })
+
+      expect(absoluteSeeks).toEqual([[42, 'absolute']])
+    } finally {
+      commandImpl = original
+    }
   })
 })

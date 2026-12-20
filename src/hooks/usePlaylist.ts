@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { listenEvents, type MpvEvent } from 'tauri-plugin-libmpv-api'
+import { listenEvents, setProperty, type MpvEvent } from '../mpvApi'
 
-// Whitelisted app-side mpv command (see mpvCommand.ts / lib.rs).
-import { command } from '../mpvCommand'
 import { loadSettings, updateSettings } from '../settings'
 import { basename } from '../utils'
 import { userFacingMessage } from '../errors'
@@ -31,6 +29,8 @@ export function usePlaylist(opts: {
   // a load switch comes from the outgoing file, not a natural EOF, and must
   // not trigger an auto-advance that would race the load in flight.
   loadInFlightRef?: { current: boolean }
+  cancelLoad?: (path: string) => void
+  loadingPathRef?: { current: string | null }
   // Whether mpv currently holds a file (out-of-queue playback -- a file
   // opened via file association or the recents list bypasses the queue).
   // append() must NOT auto-play (and abruptly replace that playback) when
@@ -178,6 +178,8 @@ export function usePlaylist(opts: {
   }, [playIndex])
 
   const stopPlaybackRef = useRef(opts.stopPlayback)
+  const cancelLoadRef = useRef(opts.cancelLoad)
+  const loadingPathRef = useRef(opts.loadingPathRef)
   // Single state->ref sync point, run after every commit. removeAt/clear
   // additionally write queueRef/indexRef synchronously at mutation time so
   // same-tick readers (the end-file listener) see the new queue before the
@@ -190,9 +192,14 @@ export function usePlaylist(opts: {
     loadFileRef.current = opts.loadFile
     playingRef.current = !!opts.hasMedia
     stopPlaybackRef.current = opts.stopPlayback
+    cancelLoadRef.current = opts.cancelLoad
+    loadingPathRef.current = opts.loadingPathRef
   })
   const removeAt = useCallback((index: number) => {
     const current = indexRef.current
+    const removed = queueRef.current[index]
+    const removesLoadingItem = removed != null && loadingPathRef.current?.current === removed.path
+    if (removed) cancelLoadRef.current?.(removed.path)
     const next = queueRef.current.filter((_, i) => i !== index)
     // Mirror the queue ref synchronously AND the index ref: the end-file
     // listener (and any other callback-driven flow) reads indexRef in the
@@ -201,6 +208,24 @@ export function usePlaylist(opts: {
     // removed item's position.
     queueRef.current = next
     setQueue(next)
+
+    if (removesLoadingItem) {
+      // The native load may already be in flight. Cancel its token, stop it
+      // in the player chain, then restore the nearest remaining item instead
+      // of allowing the removed file to finish initialization.
+      indexRef.current = -1
+      setCurrentIndex(-1)
+      const fallbackIndex = current >= 0
+        ? Math.max(0, current - (index < current ? 1 : 0))
+        : Math.min(index, next.length - 1)
+      void Promise.resolve(stopPlaybackRef.current?.())
+        .then(() => {
+          if (fallbackIndex >= 0 && fallbackIndex < next.length) void playIndex(fallbackIndex)
+        })
+        .catch(() => {})
+      return
+    }
+
     if (current === -1) return
     if (index < current) {
       indexRef.current = current - 1
@@ -293,7 +318,7 @@ export function usePlaylist(opts: {
         (shuffle && queue.length > 1))
     // Fire-and-forget, but swallow rejections (mpv shutting down mid-update
     // would otherwise raise an unhandled rejection).
-    void command('set_property', ['keep-open', hasNext ? 'no' : 'always']).catch(() => {})
+    void setProperty('keep-open', hasNext ? 'no' : 'always').catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: queue position only
   }, [opts.ready, queue.length, currentIndex, repeat, shuffle])
 
@@ -304,15 +329,17 @@ export function usePlaylist(opts: {
   // toggles land before the next commit.
   const toggleShuffle = useCallback(() => {
     const next = !shuffleRef.current
+    shuffleRef.current = next
     shuffleTouchedRef.current = true
     setShuffleState(next)
-    void updateSettings({ shuffle: next })
+    void updateSettings({ shuffle: next }).catch(() => {})
   }, [])
   const toggleRepeat = useCallback(() => {
     const next = !repeatRef.current
+    repeatRef.current = next
     repeatTouchedRef.current = true
     setRepeatState(next)
-    void updateSettings({ repeat: next })
+    void updateSettings({ repeat: next }).catch(() => {})
   }, [])
 
   return {

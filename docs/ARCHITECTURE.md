@@ -18,14 +18,16 @@ W:\\libre-media-player
 │   ├── jsonStore.ts         # persistance JSON atomique (cache + chaîne sérialisée
 │   │                        # + tmp/rename + fallback) — ADR-0002
 │   ├── settings.ts / resume.ts / recent.ts   # trois stores bâtis sur jsonStore
-│   ├── mpvCommand.ts        # wrapper du RPC mpv (SEUL point d'appel, whitelist Rust)
-│   ├── fsExists.ts          # wrapper path_exists (évite la permission fs globale)
+│   ├── mpvCommand.ts        # wrapper des commandes mpv (whitelist Rust)
+│   ├── mpvApi.ts            # lifecycle, propriétés scalaires et événements (commandes validées)
+│   ├── fsExists.ts          # wrapper path_exists (périmètre Rust, pas de fs global)
 │   ├── i18n.ts              # FR par défaut, détection de la langue OS
 │   └── index.css / App.css  # design tokens (thème sombre + clair prefers-color-scheme)
 ├── src-tauri/
 │   ├── src/lib.rs           # commandes IPC (toutes async + generate_handler!) :
 │   │                        # get_initial_file, open_default_apps_settings,
-│   │                        # mpv_command (whitelist), path_exists
+│   │                        # mpv_command/mpv_init/mpv_destroy/mpv_get_property/
+│   │                        # mpv_set_property (validés), path_exists (périmètre)
 │   ├── capabilities/        # permissions Tauri 2 au moindre privilège
 │   └── tauri.conf.json      # fenêtre, CSP, updater (pubkey minisign), bundle NSIS
 ├── scripts/                 # check-contrast, check-bundle-size, check-mpv-libs,
@@ -45,8 +47,10 @@ fichier (arg CLI / drag-drop / boîte de dialogue)
 ```
 
 - `mpv_command` (Rust) n'accepte qu'une **liste blanche** de commandes
-  (`loadfile`, `seek`, `add`, `stop`, `sub-add`, `screenshot-to-file`,
-  `set_property`) — aucun appel arbitraire au moteur (ADR-0001).
+  (`loadfile`, `seek`, `add`, `stop`, `sub-add`, `screenshot-to-file`), avec
+  validation des arguments. Les écritures de propriétés passent par
+  `mpv_set_property`, dont la propriété et la valeur sont allowlistées ;
+  `mpv_get_property` n'expose que des scalaires indexés par l'UI.
 - Toute commande IPC est `async fn` et déclarée dans `generate_handler!`
   (règle Tauri 2 : une commande synchrone fige l'UI).
 
@@ -61,8 +65,10 @@ la vue).
 ## Sécurité
 
 - Capabilities Tauri 2 au **moindre privilège** : plus de wildcard `fs`,
-  plus d'`opener:allow-open-url` ; `path_exists` et `mpv_command` remplacent
-  les permissions larges côté Rust.
+  plus d'`opener:allow-open-url`, plus les permissions brutes `libmpv` ;
+  `mpvApi`, `mpv_command` et `path_exists` remplacent ces permissions par
+  des commandes Rust validées. Les sondes de chemins sont limitées à
+  `$APPCONFIG`, aux médias et aux sidecars/captures de la vidéo courante.
 - CSP renforcée (`object-src 'none'`, `base-uri 'self'`, `frame-ancestors
   'none'`, `form-action 'none'`).
 - Secrets (clé privée minisign de l'updater) uniquement dans les secrets

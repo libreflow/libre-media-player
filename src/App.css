@@ -258,7 +258,10 @@
   font-size: 20px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  pointer-events: none;
+  /* Keep OSD clicks inside the overlay. With pointer-events:none the
+     browser targets the player underneath and toggles playback despite
+     the overlay's stopPropagation handlers. */
+  pointer-events: auto;
   animation: seek-osd-in 0.12s ease both;
 }
 

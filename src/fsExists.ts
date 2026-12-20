@@ -5,13 +5,8 @@ import { invoke } from '@tauri-apps/api/core'
 // Done app-side via the `path_exists` Rust command because the fs plugin's
 // `exists` is no longer granted to the webview (its old scope was the "**"
 // wildcard, an existence oracle over the whole disk). App commands need no
-// capability permission.
+// capability permission. Errors deliberately propagate: an IPC failure is
+// not proof that a file is absent and must not trigger destructive pruning.
 export async function pathExists(path: string): Promise<boolean> {
-  try {
-    return await invoke<boolean>('path_exists', { path })
-  } catch {
-    // Unreachable IPC / app not ready: report "does not exist" so callers
-    // fall back to their default behavior instead of crashing.
-    return false
-  }
+  return invoke<boolean>('path_exists', { path })
 }

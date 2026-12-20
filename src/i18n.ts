@@ -221,7 +221,9 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
   let text: string = catalog[key] ?? CATALOGS.fr[key] ?? key
   if (params) {
     for (const [name, value] of Object.entries(params)) {
-      text = text.replaceAll(`{${name}}`, String(value))
+      // A replacer function keeps `$&`, `$'`, `$`` and similar sequences in
+      // filenames literal instead of interpreting them as replacement tokens.
+      text = text.replaceAll(`{${name}}`, () => String(value))
     }
   }
   return text

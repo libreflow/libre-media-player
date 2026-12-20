@@ -18,8 +18,10 @@ export interface Chapter {
 export function parseChapters(raw: { time: unknown; title?: unknown }[]): Chapter[] {
   const chapters: Chapter[] = []
   for (const entry of raw) {
-    const time = Number(entry.time)
-    if (!Number.isFinite(time)) continue
+    // Do not coerce null/boolean/string metadata into a chapter timestamp:
+    // Number(null) === 0 and Number(true) === 1 would create ghost chapters.
+    if (typeof entry.time !== 'number' || !Number.isFinite(entry.time)) continue
+    const time = entry.time
     chapters.push({
       // Default to a localized "Chapter <n>" label: the UI has two locales
       // (fr/en), and a hardcoded French title leaked into the EN UI.

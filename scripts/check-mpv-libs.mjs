@@ -7,6 +7,14 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+// scripts/mpv-libs.sha256 pins the Windows DLLs only. Linux/macOS setup-lib
+// downloads a platform wrapper instead, so requiring those DLLs here would
+// break clean non-Windows CI checkouts before cargo check even starts.
+if (process.platform !== 'win32') {
+  console.log(`mpv-libs: Windows DLL hash check skipped on ${process.platform}`)
+  process.exit(0)
+}
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const LIB_DIR = `${ROOT}src-tauri/lib`
 const PIN_FILE = `${ROOT}scripts/mpv-libs.sha256`

@@ -1,5 +1,5 @@
 import { pathExists } from './fsExists'
-import { getProperty, setProperty, type MpvFormat } from 'tauri-plugin-libmpv-api'
+import { getProperty, setProperty, type MpvFormat } from './mpvApi'
 import { command } from './mpvCommand'
 import { splitPath, swapExtension } from './utils'
 

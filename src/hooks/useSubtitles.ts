@@ -101,10 +101,7 @@ export function useSubtitles(onError?: (msg: string) => void) {
         loadGeneration != null &&
         loadedForRef.current.generation === loadGeneration
       if (!alreadyLoadedForThisLoad) {
-        loadedForRef.current =
-          loadGeneration != null ? { generation: loadGeneration, path: videoPath } : null
         if (sidecar) {
-          setAvailable(true)
           // mpv's own --sub-auto=exact already loads (and selects) a
           // same-basename sidecar at loadfile time, so sub-add it only
           // when it is NOT already in the track-list -- otherwise the
@@ -112,10 +109,12 @@ export function useSubtitles(onError?: (msg: string) => void) {
           // persisted resume sid points at one copy or the other
           // arbitrarily.
           let sidecarId = await externalSubtitleTrackId(sidecar)
+          if (superseded()) return
           if (sidecarId == null) {
             await loadSubtitle(sidecar)
             if (superseded()) return
             sidecarId = await externalSubtitleTrackId(sidecar)
+            if (superseded()) return
           }
           // Mirror mpv's REAL track state instead of blindly lighting the
           // CC button: loadFileInner may have just restored a persisted
@@ -123,6 +122,7 @@ export function useSubtitles(onError?: (msg: string) => void) {
           // branch already handles via isSubtitleActive), in which case
           // the sidecar must stay hidden.
           const sid = await selectedSubtitleTrackId()
+          if (superseded()) return
           if (sid === 'no') {
             // The user's persisted choice for this file: subtitles off.
             setVisible(false)
@@ -134,7 +134,9 @@ export function useSubtitles(onError?: (msg: string) => void) {
             // shows, like mpv's own same-name discovery does.
             if (sidecarId != null) {
               await setSubtitleTrack(sidecarId)
+              if (superseded()) return
               await setSubtitleVisible(true)
+              if (superseded()) return
               setVisible(true)
             } else {
               setVisible(false)
@@ -142,9 +144,12 @@ export function useSubtitles(onError?: (msg: string) => void) {
           } else {
             // An explicit selection was restored (resume) or made by
             // mpv: mirror whether it is actually rendered.
-            setVisible(await isSubtitleActive())
+            const active = await isSubtitleActive()
+            if (superseded()) return
+            setVisible(active)
           }
           if (superseded()) return
+          setAvailable(true)
         } else {
           // No sidecar, but the container may embed sub tracks (MKV, MP4...).
           // Count only tracks of type 'sub' -- track-list/count would report
@@ -152,14 +157,20 @@ export function useSubtitles(onError?: (msg: string) => void) {
           // non-zero for any playable file.
           const subCount = await countSubtitleTracks()
           if (superseded()) return
-          setAvailable(subCount > 0)
           // isSubtitleActive (sid != no AND sub-visibility) rather than
           // sub-visibility alone: mpv keeps sub-visibility=yes with sid=no,
           // which left the button lit after "Désactivés" + reopen.
-          setVisible(subCount > 0 ? await isSubtitleActive() : false)
+          const active = subCount > 0 ? await isSubtitleActive() : false
           if (superseded()) return
+          setAvailable(subCount > 0)
+          setVisible(active)
         }
       }
+      // Commit the loaded marker only after every sidecar/embedded-track
+      // operation has succeeded. An optimistic marker would make a concurrent
+      // same-generation reload skip the sidecar entirely.
+      loadedForRef.current =
+        loadGeneration != null ? { generation: loadGeneration, path: videoPath } : null
       // Preferred audio language (roadmap #58): nudge mpv toward the
       // user's saved language if the file has a matching track --
       // UNLESS this file has a remembered selection: loadFileInner just
@@ -179,7 +190,10 @@ export function useSubtitles(onError?: (msg: string) => void) {
         const { preferredAudioLang } = await loadSettings()
         if (superseded()) return
         const preferred = pickPreferredAudioTrack(audio, preferredAudioLang)
-        if (preferred) await setAudioTrack(preferred.id)
+        if (preferred) {
+          await setAudioTrack(preferred.id)
+          if (superseded()) return
+        }
       } catch {
         // best-effort; mpv's default track selection applies
       }
@@ -189,43 +203,43 @@ export function useSubtitles(onError?: (msg: string) => void) {
       // Subtitle discovery is best-effort; never block playback on it.
       setAvailable(false)
       setVisible(false)
-      loadedForRef.current =
-        loadGeneration != null ? { generation: loadGeneration, path: videoPath } : null
+      // A failed load must remain retryable; marking it as loaded would
+      // suppress the next attempt for the same generation.
+      loadedForRef.current = null
     }
   }, [refreshTracks])
 
   const toggle = useCallback(async () => {
+    const seq = loadSeqRef.current
+    const superseded = () => seq !== loadSeqRef.current
     try {
-      // setProperty('sub-visibility') never rejects (it's a plain mpv flag),
-      // so the old try/catch never caught the "no sub track" case and the
-      // button always ended up marked active. Check the real track count
-      // instead and no-op when there is nothing to toggle.
-      if ((await countSubtitleTracks()) === 0) return
-      // Prefer mpv's real state: if an embedded track is active, toggling
-      // visibility applies to it too, not just our sidecar.
-      // Base "next" on isSubtitleActive, not sub-visibility alone: mpv
-      // keeps sub-visibility=yes even with sid=no ("Désactivés" in the
-      // track menu), which made the button toggle on a hidden state and
-      // stay lit (violet) with no subtitles on screen.
-      const next = !(await isSubtitleActive())
+      const count = await countSubtitleTracks()
+      if (superseded() || count === 0) return
+      // Base the toggle on the real active state, not sub-visibility alone:
+      // mpv keeps sub-visibility=yes even with sid=no.
+      const active = await isSubtitleActive()
+      if (superseded()) return
+      const next = !active
       await setSubtitleVisible(next)
-      if (next && (await selectedSubtitleTrackId()) === 'no') {
-        // No track selected: visibility alone shows nothing -- re-select
-        // the first available sub track so turning subtitles back on
-        // actually displays something.
-        const tracks = await subtitleTracks()
-        if (tracks.length > 0) await setSubtitleTrack(tracks[0].id)
+      if (superseded()) return
+      if (next) {
+        const sid = await selectedSubtitleTrackId()
+        if (superseded()) return
+        if (sid === 'no') {
+          // Visibility alone shows nothing when no track is selected.
+          const tracks = await subtitleTracks()
+          if (superseded()) return
+          if (tracks.length > 0) {
+            await setSubtitleTrack(tracks[0].id)
+            if (superseded()) return
+          }
+        }
       }
       setVisible(next)
       setAvailable(true)
-      void refreshTracks()
+      void refreshTracks(superseded)
     } catch (e) {
-      // Unlike the "no sub track" case above (a normal, silent no-op), a
-      // thrown error here means the mpv call itself failed (e.g. called too
-      // soon after startup, before mpv finished initializing) -- surface it
-      // like every other user-triggered action in the app (openFile,
-      // togglePause, playlist ops) instead of letting an
-      // unhandled rejection escape from `void subtitles.toggle()` in App.tsx.
+      if (superseded()) return
       onError?.(userFacingMessage(t('errSubtitlesBad'), e).message)
     }
   }, [onError, refreshTracks])
@@ -239,43 +253,57 @@ export function useSubtitles(onError?: (msg: string) => void) {
   }, [])
 
   const selectSubtrack = useCallback(async (id: number) => {
+    const seq = loadSeqRef.current
+    const superseded = () => seq !== loadSeqRef.current
     try {
       await setSubtitleTrack(id)
+      if (superseded()) return
+      // Selecting a track must also make it visible natively; setting only
+      // the React flag would claim subtitles are shown while mpv stays muted.
+      await setSubtitleVisible(true)
+      if (superseded()) return
       setVisible(true)
       setAvailable(true)
-      void refreshTracks()
+      void refreshTracks(superseded)
     } catch (e) {
-      // Same reasoning as toggle() above: a user-triggered action must
-      // surface its failure via onError, not escape as an unhandled
-      // rejection from `void subtitles.selectSubtrack(id)` in App.tsx.
+      if (superseded()) return
       onError?.(userFacingMessage(t('errSelectSubBad'), e).message)
     }
   }, [refreshTracks, onError])
 
   const disableSubtitles = useCallback(async () => {
+    const seq = loadSeqRef.current
+    const superseded = () => seq !== loadSeqRef.current
     try {
       await setSubtitleTrack('no')
+      if (superseded()) return
       setVisible(false)
-      void refreshTracks()
+      void refreshTracks(superseded)
     } catch (e) {
+      if (superseded()) return
       onError?.(userFacingMessage(t('errDisableSubBad'), e).message)
     }
   }, [refreshTracks, onError])
 
   const selectAudioTrack = useCallback(async (id: number) => {
+    const seq = loadSeqRef.current
+    const superseded = () => seq !== loadSeqRef.current
     try {
       await setAudioTrack(id)
+      if (superseded()) return
       // Persist the chosen track's language as the new preference (roadmap
-      // #58) so future files auto-select it when available. Tracks without
-      // a lang code can't produce a preference; 'any' means no preference.
+      // #58) so future files auto-select it when available.
       try {
         const track = (await audioTracks()).find((t) => t.id === id)
+        if (superseded()) return
         if (track?.lang) await updateSettings({ preferredAudioLang: track.lang })
       } catch {
         // best-effort persistence
       }
-      void refreshTracks()
+      if (superseded()) return
+      void refreshTracks(superseded)
     } catch (e) {
+      if (superseded()) return
       onError?.(userFacingMessage(t('errSelectAudioBad'), e).message)
     }
   }, [refreshTracks, onError])

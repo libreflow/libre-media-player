@@ -20,7 +20,9 @@ export async function screenshotPath(
   const base = `${dir}${name}`
   let n = 1
   let path = `${base}.${n}.png`
-  while (existing.has(path.toLowerCase()) || (await fileExists(path).catch(() => false))) {
+  // An unknown existence result is not permission to overwrite a PNG.
+  // Let the probe error abort the capture instead of treating it as free.
+  while (existing.has(path.toLowerCase()) || (await fileExists(path))) {
     n += 1
     path = `${base}.${n}.png`
   }

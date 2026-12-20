@@ -740,3 +740,40 @@ describe('help overlay gates the other shortcuts', () => {
     expect(togglePlaylist).not.toHaveBeenCalled()
   })
 })
+
+describe('AltGr bracket shortcuts', () => {
+  it('accepts the Ctrl+Alt modifier reported by Windows AZERTY', () => {
+    const adjustAudioDelay = vi.fn()
+    function Harness() {
+      useKeyboardShortcuts({
+        hasMedia: true,
+        volume: 100,
+        isFullscreen: false,
+        isPlaylistOpen: false,
+        togglePause: () => {},
+        toggleFullscreen: () => {},
+        toggleSubtitles: () => {},
+        playNext: () => {},
+        playPrevious: () => {},
+        togglePlaylist: () => {},
+        seekBy: () => {},
+        setVolume: () => {},
+        adjustSubDelay: () => {},
+        adjustAudioDelay,
+        takeScreenshot: () => {},
+        adjustSpeed: () => {},
+      })
+      return null
+    }
+    render(<Harness />)
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', {
+        key: '[', code: 'BracketLeft', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+      }))
+      window.dispatchEvent(new KeyboardEvent('keydown', {
+        key: ']', code: 'BracketRight', ctrlKey: true, altKey: true, bubbles: true, cancelable: true,
+      }))
+    })
+    expect(adjustAudioDelay.mock.calls).toEqual([[0.1], [-0.1]])
+  })
+})

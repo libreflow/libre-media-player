@@ -53,7 +53,7 @@ const getPropertyMock = vi.hoisted(() =>
   }),
 )
 
-vi.mock('tauri-plugin-libmpv-api', () => ({
+vi.mock('./mpvApi', () => ({
   getProperty: getPropertyMock,
   // Mirrors the real native wrapper's behavior: mpv's aid/sid properties
   // are MPV_FORMAT_STRING (accepted values: "<ID>", "auto", "no" -- see

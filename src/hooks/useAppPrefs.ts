@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { loadSettings, updateSettings } from '../settings'
 import { setLocale, t, type Locale } from '../i18n'
@@ -14,23 +14,25 @@ export function useLocale() {
   // after the async settings read and there is no synchronous store to peek
   // at; the persisted locale applies as soon as that read lands.
   const [locale, setLocaleState] = useState<Locale>('fr')
+  const localeTouchedRef = useRef(false)
 
   useEffect(() => {
-    let cancelled = false
+    const token = { cancelled: false }
     void loadSettings()
       .then((settings) => {
-        if (!cancelled) {
+        if (!token.cancelled && !localeTouchedRef.current) {
           setLocale(settings.locale)
           setLocaleState(settings.locale)
         }
       })
       .catch(() => {})
     return () => {
-      cancelled = true
+      token.cancelled = true
     }
   }, [])
 
   const switchLocale = useCallback((next: Locale) => {
+    localeTouchedRef.current = true
     setLocale(next)
     setLocaleState(next)
     void updateSettings({ locale: next }).catch(() => {})
@@ -46,6 +48,7 @@ export function useLocale() {
 export function useUpdateCheck(onError: (msg: string) => void) {
   const [update, setUpdate] = useState<Update | null>(null)
   const [installing, setInstalling] = useState(false)
+  const installingRef = useRef(false)
   // Set once downloadAndInstall succeeds: the prompt must switch from
   // "install" to "installed" -- a second click on a stale prompt re-ran a
   // download + install against an already-updated binary and failed
@@ -53,21 +56,22 @@ export function useUpdateCheck(onError: (msg: string) => void) {
   const [installed, setInstalled] = useState(false)
 
   useEffect(() => {
-    let cancelled = false
+    const token = { cancelled: false }
     void check()
       .then((result) => {
-        if (!cancelled && result != null) setUpdate(result)
+        if (!token.cancelled && result != null) setUpdate(result)
       })
       .catch(() => {
         // Offline / no endpoint configured: stay silent.
       })
     return () => {
-      cancelled = true
+      token.cancelled = true
     }
   }, [])
 
   const install = useCallback(async () => {
-    if (update == null || installing || installed) return
+    if (update == null || installingRef.current || installed) return
+    installingRef.current = true
     setInstalling(true)
     try {
       await update.downloadAndInstall()
@@ -78,9 +82,10 @@ export function useUpdateCheck(onError: (msg: string) => void) {
     } catch (e) {
       onError(t('updateCheckFailed', { err: String(e) }))
     } finally {
+      installingRef.current = false
       setInstalling(false)
     }
-  }, [update, installing, installed, onError])
+  }, [update, installed, onError])
 
   return { update, installing, installed, install }
 }

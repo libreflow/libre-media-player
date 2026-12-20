@@ -67,7 +67,7 @@ export function useResumePosition(ready: boolean, onBeforeSave?: () => Promise<v
     await saveResumePosition(oldPath, timePos, duration ?? 0, { sid: sid ?? undefined, aid: aid ?? undefined })
   }, [])
 
-  const onFileChangeIncoming = useCallback((path: string) => {
+  const onFileChangeIncoming = useCallback((path: string | null) => {
     stateRef.current = { path, timePos: null, duration: null, sid: null, aid: null }
   }, [])
 

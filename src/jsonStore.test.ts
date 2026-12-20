@@ -80,6 +80,16 @@ describe('createJsonStore.read', () => {
     const store = makeStore()
     expect(await store.read()).toEqual({ value: 'fallback' })
   })
+
+  it('propagates an existence IPC error and retries instead of caching a fallback', async () => {
+    const { pathExists } = await import('./fsExists')
+    vi.mocked(pathExists).mockRejectedValueOnce(new Error('ipc down'))
+    memory.set(STORE_PATH, '{"value":"persisted"}')
+    const store = makeStore()
+
+    await expect(store.read()).rejects.toThrow('ipc down')
+    await expect(store.read()).resolves.toEqual({ value: 'persisted' })
+  })
 })
 
 describe('createJsonStore.mutate', () => {

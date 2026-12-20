@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getProperty } from 'tauri-plugin-libmpv-api'
+import { getProperty } from './mpvApi'
 import { command } from './mpvCommand'
 import { usePlayer } from './hooks/usePlayer'
 import { useKeyboardShortcuts, useFullscreen, useControlsVisibility } from './hooks/useShortcuts'
@@ -63,6 +63,7 @@ function App() {
   // dropped the generation silently disabled that guard in production
   // while its unit tests (which passed the generation directly) stayed
   // green.
+  const removeRecentRef = useRef<(path: string) => void>(() => {})
   const player = usePlayer((path, loadGeneration) => {
     void subtitles.onFileLoaded(path, loadGeneration)
     // Chapter discovery is best-effort: files without chapters (or an mpv
@@ -82,17 +83,20 @@ function App() {
         if (loadGeneration < chaptersGenRef.current) return
         setChapters([])
       })
-  })
+  }, (path) => removeRecentRef.current(path))
   const clearPlayerError = player.clearError
   const dismissError = useCallback(() => {
     setError(null)
     clearPlayerError()
   }, [clearPlayerError])
   const { isFullscreen, toggleFullscreen } = useFullscreen(onError)
-  const { recents, recordOpened, openRecent, clear: clearRecents } = useRecentFiles({
+  const { recents, recordOpened, openRecent, remove: removeRecent, clear: clearRecents } = useRecentFiles({
     loadFile: player.loadFile,
     onError,
   })
+  useEffect(() => {
+    removeRecentRef.current = removeRecent
+  }, [removeRecent])
   // Single load path wrapped so every successful open (picker, drag-drop,
   // file association, playlist navigation, recents) lands in the recents
   // list. recordOpened is stable ([] deps) so the wrapper only changes
@@ -136,6 +140,8 @@ function App() {
     ready: player.ready,
     loadFile,
     loadInFlightRef: player.loadInFlightRef,
+    cancelLoad: player.cancelLoad,
+    loadingPathRef: player.loadingPathRef,
     hasMedia: player.filename != null,
     // stopPlayback can reject (command('stop') while mpv shuts down) --
     // swallow so this fire-and-forget wrapper never leaks a rejection.
@@ -267,15 +273,17 @@ function App() {
     takeScreenshot,
   })
 
+  const resyncTimePos = player.resyncTimePos
+  const seekingRef = player.seekingRef
   const onSeekCommit = useCallback((t: number) => {
-    // .finally does not handle a rejection -- append .catch so a failed
-    // commit seek never becomes an unhandled rejection.
-    void command('seek', [t, 'absolute'])
-      .finally(() => {
-        player.seekingRef.current = false
-      })
-      .catch(() => {})
-  }, [player.seekingRef])
+    // pointerup, mouseup and touchend can all fire for one drag. End the
+    // drag synchronously so subsequent events cannot issue a duplicate seek.
+    if (!seekingRef.current) return
+    seekingRef.current = false
+    void command('seek', [t, 'absolute']).catch(() => {
+      void resyncTimePos()
+    })
+  }, [seekingRef, resyncTimePos])
 
   const errorToDisplay = error ?? player.error
 
@@ -352,7 +360,11 @@ function App() {
       )}
       <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
       {update != null && !installed && !updateDismissed && (
-        <div className="seek-osd seek-osd--update seek-osd--clickable" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="seek-osd seek-osd--update seek-osd--clickable"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             className="seek-osd__action"
@@ -380,12 +392,22 @@ function App() {
         </div>
       )}
       {installed && (
-        <div className="seek-osd seek-osd--update" role="status">
+        <div
+          className="seek-osd seek-osd--update"
+          role="status"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
           {t('updateReady')}
         </div>
       )}
       {notice && (
-        <div className="seek-osd" role="status">
+        <div
+          className="seek-osd"
+          role="status"
+          onClick={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
           {notice}
         </div>
       )}
@@ -436,6 +458,7 @@ function App() {
                     <button
                       type="button"
                       className="recents__item"
+                      disabled={!player.ready}
                       title={entry.path}
                       onClick={(e) => {
                         e.stopPropagation()
@@ -484,11 +507,15 @@ function App() {
         // enabled even at the queue's edges -- otherwise the UI says
         // "no next" while the 'n' key still advances.
         hasNext={
-          playlist.currentIndex < playlist.queue.length - 1 ||
-          playlist.repeat ||
-          (playlist.shuffle && playlist.queue.length > 1)
+          playlist.currentIndex >= 0 &&
+          (playlist.currentIndex < playlist.queue.length - 1 ||
+            playlist.repeat ||
+            (playlist.shuffle && playlist.queue.length > 1))
         }
-        hasPrevious={playlist.currentIndex > 0 || (playlist.repeat && playlist.queue.length > 0)}
+        hasPrevious={
+          playlist.currentIndex >= 0 &&
+          (playlist.currentIndex > 0 || (playlist.repeat && playlist.queue.length > 0))
+        }
         onPlayNext={playlist.playNext}
         onPlayPrevious={playlist.playPrevious}
         onOpenFile={() => void openFile()}

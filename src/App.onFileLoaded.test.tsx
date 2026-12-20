@@ -14,7 +14,7 @@ import { act, render } from '@testing-library/react'
 // -> loadFile -> usePlayer -> onFileLoaded(path, generation)), and asserts
 // the generation arrived -- undefined would mean the wrapper still drops it.
 
-vi.mock('tauri-plugin-libmpv-api', () => ({
+vi.mock('./mpvApi', () => ({
   init: vi.fn(async () => 'main'),
   destroy: vi.fn(async () => {}),
   observeProperties: vi.fn(async () => () => {}),
