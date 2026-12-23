@@ -11,7 +11,7 @@ import { useLocale, useUpdateCheck } from './hooks/useAppPrefs'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { openDefaultAppsSettings } from './defaultApps'
 import { userFacingMessage } from './errors'
-import { formatTime } from './utils'
+import { formatTime, MAX_VOLUME } from './utils'
 import { t } from './i18n'
 import { readChapters, type Chapter } from './chapters'
 import { Controls } from './components/Controls'
@@ -235,6 +235,24 @@ function App() {
     player.setVolume(v)
     showNotice(`${t('volumeLabel')} : ${v} %`)
   }, [player, showNotice])
+
+  // Mouse wheel volume control (VLC/mpv/YouTube convention): scroll up on
+  // the video area raises the volume, scroll down lowers it. The handler
+  // ignores wheel events originating inside scrollable UI (playlist panel,
+  // track menus, controls bar) so those keep their native scrolling. Each
+  // wheel notch adjusts by 5%, matching the ArrowUp/ArrowDown keyboard step.
+  const onWheel = useCallback((e: React.WheelEvent) => {
+    if (!hasMedia) return
+    // Let scrollable UI keep its native wheel behavior: the playlist panel,
+    // track menus, and the controls bar all scroll or have interactive
+    // elements that must not have their wheel hijacked for volume.
+    const target = e.target as HTMLElement
+    if (target.closest('.playlist-panel, .track-menu, .controls, .shortcuts-help')) return
+    e.preventDefault()
+    const delta = e.deltaY < 0 ? 5 : -5
+    const next = Math.min(MAX_VOLUME, Math.max(0, player.volume + delta))
+    setVolumeWithOsd(next)
+  }, [hasMedia, player.volume, setVolumeWithOsd])
   useKeyboardShortcuts({
     hasMedia,
     volume: player.volume,
@@ -280,6 +298,7 @@ function App() {
       onMouseMove={onPointerActivity}
       onClick={hasMedia ? togglePauseWithFeedback : undefined}
       onDoubleClick={hasMedia ? toggleFullscreen : undefined}
+      onWheel={onWheel}
     >
       {errorToDisplay && (
         <div

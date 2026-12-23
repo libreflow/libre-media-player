@@ -227,3 +227,73 @@ describe('App overlays do not toggle pause on click', () => {
     expect(setPropertyMock).toHaveBeenCalledWith('pause', expect.anything())
   })
 })
+
+// Mouse wheel volume control (VLC/mpv convention): scrolling on the video
+// area adjusts the volume by +/-5 per notch, with OSD feedback. Wheel events
+// inside scrollable UI (playlist, menus, controls) must keep native behavior.
+describe('mouse wheel volume control', () => {
+  it('scroll up on the video area raises the volume, scroll down lowers it', async () => {
+    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const setPropertyMock = vi.mocked(setProperty)
+
+    const { container, findByText } = render(<App />)
+    await findByText('Ouvrir une vidéo…')
+
+    await act(async () => {
+      propertyListener!({ name: 'filename', data: 'video.mkv' })
+      propertyListener!({ name: 'duration', data: 100 })
+      propertyListener!({ name: 'time-pos', data: 10 })
+      propertyListener!({ name: 'volume', data: 100 })
+    })
+
+    const player = container.querySelector('.player')!
+
+    // Scroll up (deltaY < 0) raises volume by 5: 100 -> 105.
+    setPropertyMock.mockClear()
+    await act(async () => {
+      fireEvent.wheel(player, { deltaY: -100 })
+    })
+    expect(setPropertyMock).toHaveBeenCalledWith('volume', 105)
+
+    // Scroll down (deltaY > 0) lowers volume by 5 from the NEW level: 105 -> 100.
+    setPropertyMock.mockClear()
+    await act(async () => {
+      fireEvent.wheel(player, { deltaY: 100 })
+    })
+    expect(setPropertyMock).toHaveBeenCalledWith('volume', 100)
+  })
+
+  it('does not adjust volume when no media is loaded', async () => {
+    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const setPropertyMock = vi.mocked(setProperty)
+
+    const { container, findByText } = render(<App />)
+    await findByText('Ouvrir une vidéo…')
+
+    setPropertyMock.mockClear()
+    await act(async () => {
+      fireEvent.wheel(container.querySelector('.player')!, { deltaY: -100 })
+    })
+    expect(setPropertyMock).not.toHaveBeenCalledWith('volume', expect.anything())
+  })
+
+  it('clamps volume to MAX_VOLUME (130)', async () => {
+    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const setPropertyMock = vi.mocked(setProperty)
+
+    const { container, findByText } = render(<App />)
+    await findByText('Ouvrir une vidéo…')
+
+    await act(async () => {
+      propertyListener!({ name: 'filename', data: 'video.mkv' })
+      propertyListener!({ name: 'duration', data: 100 })
+      propertyListener!({ name: 'volume', data: 128 })
+    })
+
+    setPropertyMock.mockClear()
+    await act(async () => {
+      fireEvent.wheel(container.querySelector('.player')!, { deltaY: -100 })
+    })
+    expect(setPropertyMock).toHaveBeenCalledWith('volume', 130)
+  })
+})
