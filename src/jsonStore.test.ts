@@ -12,8 +12,11 @@ vi.mock('@tauri-apps/api/path', () => ({
   join: vi.fn(async (...parts: string[]) => parts.join('/')),
 }))
 
+vi.mock('./fsExists', () => ({
+  pathExists: vi.fn(async (p: string) => memory.has(p)),
+}))
+
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async (p: string) => memory.has(p)),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async (p: string) => {
     if (!memory.has(p)) throw new Error('not found')
@@ -76,6 +79,16 @@ describe('createJsonStore.read', () => {
     memory.set(STORE_PATH, '{"value":42}')
     const store = makeStore()
     expect(await store.read()).toEqual({ value: 'fallback' })
+  })
+
+  it('propagates an existence IPC error and retries instead of caching a fallback', async () => {
+    const { pathExists } = await import('./fsExists')
+    vi.mocked(pathExists).mockRejectedValueOnce(new Error('ipc down'))
+    memory.set(STORE_PATH, '{"value":"persisted"}')
+    const store = makeStore()
+
+    await expect(store.read()).rejects.toThrow('ipc down')
+    await expect(store.read()).resolves.toEqual({ value: 'persisted' })
   })
 })
 

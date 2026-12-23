@@ -29,13 +29,11 @@ describe('screenshotPath', () => {
     )
   })
 
-  it('une sonde disque qui échoue est traitée comme "libre"', async () => {
+  it('une sonde disque qui échoue annule la capture au lieu d\'écraser un PNG', async () => {
     const failing = async () => {
       throw new Error('ipc down')
     }
-    await expect(screenshotPath('C:\\v\\movie.mkv', new Set(), failing)).resolves.toBe(
-      'C:\\v\\movie.mkv.1.png',
-    )
+    await expect(screenshotPath('C:\\v\\movie.mkv', new Set(), failing)).rejects.toThrow('ipc down')
   })
 })
 

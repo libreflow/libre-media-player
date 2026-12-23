@@ -44,6 +44,9 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ; DeleteRegKey removes the whole registry tree by default (including
+  ; Capabilities and Capabilities\FileAssociations). NSIS has no /r switch;
+  ; adding one makes makensis reject the installer script.
   DeleteRegKey SHCTX "Software\Clients\Media\Libre Media Player"
   DeleteRegValue SHCTX "Software\RegisteredApplications" "Libre Media Player"
   DeleteRegKey SHCTX "Software\Microsoft\Windows\CurrentVersion\App Paths\${MAINBINARYNAME}.exe"

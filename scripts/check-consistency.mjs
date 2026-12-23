@@ -22,12 +22,20 @@ function fail(msg) {
   process.exit(1)
 }
 
+// String.match returns null when the pattern drifts -- fail with a clear
+// message instead of crashing on `null[1]`.
+function matchOrFail(re, content, label) {
+  const m = content.match(re)
+  if (!m) fail(`pattern ${re} not found in ${label}`)
+  return m
+}
+
 // --- 1. Video extensions: TS <-> Rust <-> tauri.conf.json <-> NSIS ---
 
-const tsList = read('src/utils.ts').match(/export const VIDEO_EXTENSIONS = \[([^\]]+)\]/)[1]
+const tsList = matchOrFail(/export const VIDEO_EXTENSIONS = \[([^\]]+)\]/, read('src/utils.ts'), 'src/utils.ts')[1]
 const tsExtensions = [...tsList.matchAll(/'([^']+)'/g)].map((m) => m[1])
 
-const rustList = read('src-tauri/src/lib.rs').match(/const VIDEO_EXTENSIONS: &\[&str\] = &\[(.*?)\];/s)[1]
+const rustList = matchOrFail(/const VIDEO_EXTENSIONS: &\[&str\] = &\[(.*?)\];/s, read('src-tauri/src/lib.rs'), 'src-tauri/src/lib.rs')[1]
 const rustExtensions = [...rustList.matchAll(/"([^"]+)"/g)].map((m) => m[1])
 
 const tauriConf = JSON.parse(read('src-tauri/tauri.conf.json'))
@@ -61,9 +69,17 @@ for (const [label, list] of [
 // --- 2. ProgIds: hooks.nsh <-> tauri.conf.json fileAssociations[].name ---
 
 const confProgIds = new Set(tauriConf.bundle.fileAssociations.map((fa) => fa.name))
-for (const [, progId] of nsisExtensions) {
-  if (!confProgIds.has(progId)) {
-    fail(`hooks.nsh references ProgId "${progId}" which no tauri.conf.json fileAssociations[].name declares`)
+const confProgIdByExtension = new Map(
+  tauriConf.bundle.fileAssociations.flatMap((fa) => fa.ext.map((ext) => [ext, fa.name])),
+)
+for (const [ext, progId] of nsisExtensions) {
+  if (confProgIdByExtension.get(ext) !== progId) {
+    fail(`hooks.nsh associates .${ext} with ProgId "${progId}", but tauri.conf.json declares "${confProgIdByExtension.get(ext) ?? 'none'}"`)
+  }
+}
+for (const fa of tauriConf.bundle.fileAssociations) {
+  if (!nsisExtensions.some(([, progId]) => progId === fa.name)) {
+    fail(`tauri.conf.json declares ProgId "${fa.name}" which hooks.nsh does not register`)
   }
 }
 
@@ -100,7 +116,7 @@ for (const fa of tauriConf.bundle.fileAssociations) {
 
 const pkgVersion = JSON.parse(read('package.json')).version
 // Restrict to the [package] section so dependency versions don't match.
-const cargoVersion = read('src-tauri/Cargo.toml').match(/^version = "(.+)"$/m)[1]
+const cargoVersion = matchOrFail(/^version = "(.+)"$/m, read('src-tauri/Cargo.toml'), 'src-tauri/Cargo.toml')[1]
 if (tauriConf.version !== pkgVersion) {
   fail(`version mismatch: package.json ${pkgVersion} vs tauri.conf.json ${tauriConf.version}`)
 }
@@ -108,6 +124,26 @@ if (cargoVersion !== pkgVersion) {
   fail(`version mismatch: package.json ${pkgVersion} vs Cargo.toml ${cargoVersion}`)
 }
 
+// --- 5. Updater pubkey: non-empty and a well-formed minisign public key --
+// (base64 decoding to 42 bytes starting with "Ed" = Ed25519). Empty/malformed
+// means every update signature verification fails at runtime (the app
+// silently never updates). The private key lives only in GitHub secrets.
+const pubkey = tauriConf.plugins?.updater?.pubkey
+if (typeof pubkey !== 'string' || pubkey.length === 0) {
+  fail('tauri.conf.json: plugins.updater.pubkey is empty -- the updater cannot verify any release. See docs/RELEASE.md.')
+}
+const pubkeyBytes = Buffer.from(pubkey, 'base64')
+// A minisign Ed25519 public key is 2 algorithm bytes + 8 key-id bytes +
+// 32 key bytes. Also reject non-canonical base64, which Node otherwise
+// decodes permissively and could let a malformed configured key through.
+if (
+  pubkeyBytes.length !== 42 ||
+  pubkeyBytes.subarray(0, 2).toString('latin1') !== 'Ed' ||
+  pubkeyBytes.toString('base64') !== pubkey
+) {
+  fail('tauri.conf.json: plugins.updater.pubkey is not a valid minisign public key (expected canonical base64 of 42 bytes starting with "Ed")')
+}
+
 console.log(
-  `consistency: OK (${tsExtensions.length} extensions, ${confProgIds.size} ProgIds, version ${pkgVersion})`,
+  `consistency: OK (${tsExtensions.length} extensions, ${confProgIds.size} ProgIds, version ${pkgVersion}, updater pubkey set)`,
 )

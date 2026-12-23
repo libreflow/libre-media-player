@@ -25,7 +25,10 @@ export const VIDEO_EXTENSIONS = [
 ]
 
 export function formatTime(seconds: number | null): string {
-  if (seconds == null || Number.isNaN(seconds)) return '--:--'
+  // !isFinite also catches Infinity (live streams report an infinite
+  // duration): it would render "Infinity:NaN:NaN" and poison the seek bar's
+  // max attribute.
+  if (seconds == null || !Number.isFinite(seconds)) return '--:--'
   // Clamp negatives (a seek before 0 or a transient negative mpv time-pos)
   // instead of rendering broken values like "-1:-10".
   const total = Math.max(0, Math.floor(seconds))

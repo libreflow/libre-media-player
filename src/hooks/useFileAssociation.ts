@@ -82,14 +82,20 @@ export function useFileAssociation(opts: {
     })
 
     ;(async () => {
+      let initialPath: string | null = null
       try {
-        const initialPath = await invoke<string | null>('get_initial_file')
-        if (!token.cancelled && initialPath) await openWhenReady(initialPath)
+        initialPath = await invoke<string | null>('get_initial_file')
       } catch (e) {
+        // Only the IPC pull reports here: a loadFile failure is already
+        // surfaced precisely by loadFileInner (player.error), and
+        // re-reporting it would overwrite that precise message with the
+        // generic "initial file" one.
         if (!token.cancelled) {
           optsRef.current.onError(userFacingMessage(t('errInitialFile'), e).message)
         }
+        return
       }
+      if (!token.cancelled && initialPath) await openWhenReady(initialPath).catch(() => {})
     })()
 
     return () => {

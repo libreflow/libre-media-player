@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { MAX_VOLUME, SPEED_STEP } from '../utils'
 import { userFacingMessage } from '../errors'
@@ -97,6 +97,14 @@ export function useKeyboardShortcuts(opts: {
       // Let Space activate a focused button natively instead of also firing
       // the play/pause shortcut (double action on a single keypress).
       if (e.code === 'Space' && e.target instanceof HTMLButtonElement) return
+      // Ctrl/Cmd+Q quitte l'application. close() passe par l'événement
+      // close-requested, donc le checkpoint de position de reprise
+      // (useResumePosition) s'exécute avant la fermeture réelle.
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyQ') {
+        e.preventDefault()
+        void getCurrentWindow().close()
+        return
+      }
       // Ctrl+O / Cmd+O opens the file picker -- the universal desktop
       // "Open" shortcut. Handled BEFORE the blanket modifier-chord
       // rejection below: that guard exists to avoid hijacking OS/extension
@@ -115,8 +123,14 @@ export function useKeyboardShortcuts(opts: {
       // on QWERTY but silently broken on layouts where those keys produce
       // a different character or sit behind a dead key. Physical-key
       // matching is layout-independent by construction. Ignore chords so
-      // an OS/extension modifier shortcut is never hijacked.
-      if (e.ctrlKey || e.altKey || e.metaKey) return
+      // an OS/extension modifier shortcut is never hijacked. AltGr on Windows
+      // AZERTY is reported as Ctrl+Alt (or Alt alone) for the physical bracket
+      // keys; those layout-specific shortcuts must remain reachable.
+      const isAltGrBracket =
+        (e.code === 'BracketLeft' || e.code === 'BracketRight') &&
+        e.altKey &&
+        !e.metaKey
+      if ((e.ctrlKey || e.altKey || e.metaKey) && !isAltGrBracket) return
       // The help overlay is MODAL: while it is open every other shortcut
       // would act on the video BEHIND the dimmed backdrop (space pausing
       // the film, 'c' writing a PNG, 'l' opening the queue invisibly) --
@@ -320,19 +334,43 @@ function letterShortcut(e: KeyboardEvent): string | null {
 
 export function useFullscreen(onError: (msg: string) => void) {
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const isFullscreenRef = useRef(false)
+  const requestRef = useRef(0)
+  useEffect(() => {
+    isFullscreenRef.current = isFullscreen
+  }, [isFullscreen])
 
   const toggleFullscreen = useCallback(() => {
     const win = getCurrentWindow()
-    void win.isFullscreen().then((fs) => {
-      // Only flip the React state after the window confirms the change --
-      // an optimistic flip used to leave the button icon stale when
-      // setFullscreen itself failed (the state claimed fullscreen while
-      // the window wasn't).
-      void win
-        .setFullscreen(!fs)
-        .then(() => setIsFullscreen(!fs))
-        .catch((e) => onError(userFacingMessage(t('errFullscreenBad'), e).message))
-    })
+    const request = ++requestRef.current
+    const target = !isFullscreenRef.current
+    // Reserve the target synchronously. Otherwise two toggles before the
+    // first promise/render both read the same old value and request the
+    // same state instead of toggling twice.
+    isFullscreenRef.current = target
+    // Only flip the React state after the window confirms the change --
+    // an optimistic flip used to leave the button icon stale when
+    // setFullscreen itself failed (the state claimed fullscreen while
+    // the window wasn't). Ignore superseded completions so they cannot
+    // overwrite the latest requested state.
+    void win
+      .setFullscreen(target)
+      .then(() => {
+        if (request === requestRef.current) setIsFullscreen(target)
+      })
+      .catch((e) => {
+        if (request !== requestRef.current) return
+        // The native state may have changed despite the rejection. Read it
+        // back instead of guessing whether the previous target was applied.
+        void win.isFullscreen()
+          .then((actual) => {
+            if (request !== requestRef.current) return
+            isFullscreenRef.current = actual
+            setIsFullscreen(actual)
+          })
+          .catch(() => {})
+        onError(userFacingMessage(t('errFullscreenBad'), e).message)
+      })
   }, [onError])
 
   // Keep the React state in sync when fullscreen is toggled from outside
@@ -346,8 +384,13 @@ export function useFullscreen(onError: (msg: string) => void) {
     // always accompanies a fullscreen transition, so re-reading the real
     // state on every resize keeps the icon honest.
     const unlistenPromise = getCurrentWindow().onResized(() => {
+      // A native resize supersedes any pending toggle completion.
+      requestRef.current += 1
       void getCurrentWindow().isFullscreen().then(
-        (fs) => setIsFullscreen(fs),
+        (fs) => {
+          isFullscreenRef.current = fs
+          setIsFullscreen(fs)
+        },
         () => {},
       )
     })
@@ -369,8 +412,9 @@ export function useControlsVisibility() {
 
   // --controls-hide-delay (index.css) is the single source of truth for
   // how long the controls linger; jsdom (tests) returns '' and falls back
-  // to the 2600 that CSS documents anyway.
-  const hideDelayMs = (() => {
+  // to the 2600 that CSS documents anyway. Computed ONCE via useMemo --
+  // App re-renders on every mpv tick, an IIFE here re-read the CSS each time.
+  const hideDelayMs = useMemo(() => {
     const raw = getComputedStyle(document.documentElement)
       .getPropertyValue('--controls-hide-delay')
       .trim()
@@ -379,7 +423,7 @@ export function useControlsVisibility() {
     // coincidence.
     const parsed = parseFloat(raw)
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 2600
-  })()
+  }, [])
 
   const scheduleHideControls = useCallback(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current)

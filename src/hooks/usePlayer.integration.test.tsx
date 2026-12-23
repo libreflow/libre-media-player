@@ -4,26 +4,36 @@ import { act, render, waitFor } from '@testing-library/react'
 
 // Full mock of the mpv plugin surface usePlayer depends on.
 let propertyListener: ((event: { name: string; data: unknown }) => void) | null = null
-vi.mock('tauri-plugin-libmpv-api', () => ({
+let mpvEventsCb: ((event: { event: string; reason?: string }) => void) | null = null
+vi.mock('../mpvApi', () => ({
   init: vi.fn(async () => 'main'),
   destroy: vi.fn(async () => {}),
   observeProperties: vi.fn(async (_props: unknown, cb: (e: { name: string; data: unknown }) => void) => {
     propertyListener = cb
     return () => { propertyListener = null }
   }),
-  command: vi.fn(async () => {}),
   setProperty: vi.fn(async () => {}),
   getProperty: vi.fn(async () => true),
+  listenEvents: vi.fn(async (cb: (event: { event: string; reason?: string }) => void) => {
+    mpvEventsCb = cb
+    return () => { mpvEventsCb = null }
+  }),
+}))
+// mpv commands go through the app-side whitelisted wrapper now.
+vi.mock('../mpvCommand', () => ({
+  command: vi.fn(async () => {}),
 }))
 vi.mock('@tauri-apps/api/path', () => ({
   appConfigDir: vi.fn(async () => '/mock-config/'),
   join: vi.fn(async (...parts: string[]) => parts.join('/')),
 }))
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async () => false),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async () => '{}'),
   writeTextFile: vi.fn(async () => {}),
+}))
+vi.mock('../fsExists', () => ({
+  pathExists: vi.fn(async () => false),
 }))
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: vi.fn(() => ({
@@ -114,7 +124,7 @@ describe('usePlayer + useFilePicker integration: loadFile identity stability', (
 // and never fail the load.
 describe('usePlayer loadFile: resume-seek failure does not fail the load', () => {
   it('shows no error and resolves when the resume seek is rejected by mpv', async () => {
-    const { command } = await import('tauri-plugin-libmpv-api')
+    const { command } = await import('../mpvCommand')
     const commandMock = command as unknown as ReturnType<typeof vi.fn>
     // loadfile succeeds; only the resume seek fails (mpv not ready yet).
     commandMock.mockImplementation(async (name: string) => {
@@ -156,7 +166,7 @@ describe('usePlayer loadFile: resume-seek failure does not fail the load', () =>
 // (600ms), while state + mpv updates stay immediate.
 describe('usePlayer setVolume: debounced persistence', () => {
   it('persists the volume once after rapid changes settle', async () => {
-    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const { setProperty } = await import('../mpvApi')
     const setPropertyMock = setProperty as unknown as ReturnType<typeof vi.fn>
     setPropertyMock.mockClear()
 
@@ -207,7 +217,7 @@ describe('usePlayer setVolume: debounced persistence', () => {
 // extracted, GPU init hiccup) is recoverable without restarting the app.
 describe('usePlayer retryInit after a failed init', () => {
   it('recovers when init fails once then succeeds on retry', async () => {
-    const libmpv = await import('tauri-plugin-libmpv-api')
+    const libmpv = await import('../mpvApi')
     const initMock = libmpv.init as unknown as ReturnType<typeof vi.fn>
     const original = initMock.getMockImplementation()
 
@@ -256,7 +266,7 @@ describe('usePlayer retryInit after a failed init', () => {
   // cycle's observeProperties unlisten was never called (duplicate mpv
   // observers). retryInit now refuses to start while an init is in flight.
   it('ignores a second retryInit while the first init is still in flight', async () => {
-    const libmpv = await import('tauri-plugin-libmpv-api')
+    const libmpv = await import('../mpvApi')
     const initMock = libmpv.init as unknown as ReturnType<typeof vi.fn>
     const observeMock = libmpv.observeProperties as unknown as ReturnType<typeof vi.fn>
     const originalInit = initMock.getMockImplementation()
@@ -349,7 +359,7 @@ describe('usePlayer fire-and-forget mpv calls swallow rejections', () => {
   }
 
   it('togglePause does not leak an unhandled rejection when mpv rejects', async () => {
-    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const { setProperty } = await import('../mpvApi')
     const setPropertyMock = setProperty as unknown as ReturnType<typeof vi.fn>
     const original = setPropertyMock.getMockImplementation()
     // NOTE: the impl must be a PLAIN async function (assigned via
@@ -381,7 +391,7 @@ describe('usePlayer fire-and-forget mpv calls swallow rejections', () => {
   })
 
   it('setVolume does not leak an unhandled rejection when mpv rejects', async () => {
-    const { setProperty } = await import('tauri-plugin-libmpv-api')
+    const { setProperty } = await import('../mpvApi')
     const setPropertyMock = setProperty as unknown as ReturnType<typeof vi.fn>
     const original = setPropertyMock.getMockImplementation()
     const rejectingImpl = async (): Promise<void> => {
@@ -437,7 +447,7 @@ describe('usePlayer stopPlayback checkpoints the position before stopping', () =
     // The plugin-fs mock in this file has no rename export; resume.ts
     // imports it, so provide it here (the write path falls back to a
     // plain write when rename fails, which the mock also covers).
-    const { command: commandMock } = await import('tauri-plugin-libmpv-api')
+    const { command: commandMock } = await import('../mpvCommand')
     const stopCalls: string[] = []
     vi.mocked(commandMock).mockImplementation(async (name: string) => {
       if (name === 'stop') stopCalls.push(name)
@@ -447,15 +457,16 @@ describe('usePlayer stopPlayback checkpoints the position before stopping', () =
     // Track what resume.ts persisted: spy on the module's write path by
     // intercepting the settings/resume persistence through plugin-fs's
     // writeTextFile, which receives the JSON payload.
-    const fsMock = await import('@tauri-apps/plugin-fs')
+    const { pathExists } = await import('../fsExists')
     // prunedMap drops entries whose file no longer "exists"; the default
-    // exists() mock returns false for everything, which would prune the
+    // pathExists mock returns false for everything, which would prune the
     // freshly-written entry and persist an empty map.
-    vi.mocked(fsMock.exists).mockImplementation(async (p: unknown) =>
+    vi.mocked(pathExists).mockImplementation(async (p: unknown) =>
       String(p) === '/videos/movie.mkv',
     )
+    const { writeTextFile } = await import('@tauri-apps/plugin-fs')
     const writes: Array<{ path: string; contents: string }> = []
-    vi.mocked(fsMock.writeTextFile).mockImplementation(
+    vi.mocked(writeTextFile).mockImplementation(
       async (path: unknown, contents: unknown) => {
         writes.push({ path: String(path), contents: String(contents) })
       },
@@ -515,4 +526,262 @@ describe('usePlayer stopPlayback checkpoints the position before stopping', () =
     }
     return { result }
   }
+})
+
+describe('usePlayer asynchronous load errors', () => {
+  it('rejects the load when end-file/error arrives during finalization', async () => {
+    const { getProperty } = await import('../mpvApi')
+    const getPropertyMock = vi.mocked(getProperty)
+    const { command } = await import('../mpvCommand')
+    const commandMock = vi.mocked(command)
+    commandMock.mockImplementation(async () => {})
+
+    let releasePause: (() => void) | null = null
+    let markPauseStarted: (() => void) | null = null
+    const pauseGate = new Promise<void>((r) => { releasePause = r })
+    const pauseStarted = new Promise<void>((r) => { markPauseStarted = r })
+    getPropertyMock.mockImplementation(async (name: string) => {
+      if (name === 'pause') {
+        markPauseStarted!()
+        await pauseGate
+      }
+      return true
+    })
+
+    const holder: { current: ReturnType<typeof usePlayer> | null } = { current: null }
+    function Harness() {
+      const player = usePlayer()
+      useEffect(() => {
+        holder.current = player
+      })
+      return null
+    }
+    render(<Harness />)
+    await waitFor(() => expect(holder.current!.ready).toBe(true))
+    await waitFor(() => expect(mpvEventsCb).not.toBeNull())
+
+    let loadPromise!: Promise<void>
+    await act(async () => {
+      loadPromise = holder.current!.loadFile('/videos/bad.mkv')
+      await pauseStarted
+    })
+
+    act(() => {
+      mpvEventsCb!({ event: 'end-file', reason: 'error' })
+    })
+    await act(async () => {
+      releasePause!()
+      await expect(loadPromise).rejects.toBeInstanceOf(Error)
+    })
+    expect(holder.current!.error).toBeTruthy()
+  })
+})
+
+describe('usePlayer stop cancellation', () => {
+  it('cancels a pending load before running stop in the same chain', async () => {
+    const { command } = await import('../mpvCommand')
+    const commandMock = vi.mocked(command)
+    let releaseLoad: (() => void) | null = null
+    const loadGate = new Promise<void>((r) => { releaseLoad = r })
+    const stop = vi.fn(async () => {})
+    commandMock.mockImplementation((name: string) => {
+      if (name === 'loadfile') return loadGate
+      if (name === 'stop') return stop()
+      return Promise.resolve()
+    })
+
+    const holder: { current: ReturnType<typeof usePlayer> | null } = { current: null }
+    function Harness() {
+      const player = usePlayer()
+      useEffect(() => {
+        holder.current = player
+      })
+      return null
+    }
+    render(<Harness />)
+    await waitFor(() => expect(holder.current!.ready).toBe(true))
+
+    let loadPromise!: Promise<void>
+    act(() => {
+      loadPromise = holder.current!.loadFile('/videos/slow.mkv')
+    })
+    const rejection = expect(loadPromise).rejects.toMatchObject({ name: 'MpvLoadCancelledError' })
+    await waitFor(() => expect(commandMock).toHaveBeenCalledWith('loadfile', ['/videos/slow.mkv']))
+
+    let stopPromise!: Promise<void>
+    act(() => {
+      stopPromise = holder.current!.stopPlayback()
+    })
+    await act(async () => {
+      releaseLoad!()
+      await rejection
+      await stopPromise
+    })
+
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(holder.current!.error).toBeNull()
+  })
+})
+
+describe('usePlayer screenshot serialization', () => {
+  it('does not allocate the same PNG for concurrent captures', async () => {
+    const { command } = await import('../mpvCommand')
+    const commandMock = vi.mocked(command)
+    commandMock.mockImplementation(async () => {})
+    const { getProperty } = await import('../mpvApi')
+    vi.mocked(getProperty).mockImplementation(async () => true)
+
+    const holder: { current: ReturnType<typeof usePlayer> | null } = { current: null }
+    function Harness() {
+      const player = usePlayer()
+      useEffect(() => {
+        holder.current = player
+      })
+      return null
+    }
+    render(<Harness />)
+    await waitFor(() => expect(holder.current!.ready).toBe(true))
+    await act(async () => {
+      await holder.current!.loadFile('/videos/movie.mkv')
+    })
+
+    const { pathExists } = await import('../fsExists')
+    const pathExistsMock = vi.mocked(pathExists)
+    pathExistsMock.mockClear()
+    let releaseProbes: (() => void) | null = null
+    const probeGate = new Promise<void>((r) => { releaseProbes = r })
+    pathExistsMock.mockImplementation(async () => {
+      await probeGate
+      return false
+    })
+
+    let first!: Promise<string>
+    let second!: Promise<string>
+    act(() => {
+      first = holder.current!.takeScreenshot()
+      second = holder.current!.takeScreenshot()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    // The second allocation must wait for the first reservation.
+    expect(pathExistsMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      releaseProbes!()
+      await Promise.all([first, second])
+    })
+    const destinations = commandMock.mock.calls
+      .filter((call) => call[0] === 'screenshot-to-file')
+      .map((call) => call[1]?.[0])
+    expect(destinations).toEqual([
+      '/videos/movie.mkv.1.png',
+      '/videos/movie.mkv.2.png',
+    ])
+  })
+})
+
+describe('usePlayer speed resynchronization', () => {
+  it('restores the native speed when setProperty rejects', async () => {
+    const { setProperty, getProperty } = await import('../mpvApi')
+    const setPropertyMock = vi.mocked(setProperty)
+    const getPropertyMock = vi.mocked(getProperty)
+
+    const holder: { current: ReturnType<typeof usePlayer> | null } = { current: null }
+    function Harness() {
+      const player = usePlayer()
+      useEffect(() => {
+        holder.current = player
+      })
+      return null
+    }
+    render(<Harness />)
+    await waitFor(() => expect(holder.current!.ready).toBe(true))
+
+    setPropertyMock.mockImplementation(async (name: string) => {
+      if (name === 'speed') throw new Error('mpv busy')
+    })
+    getPropertyMock.mockImplementation(async (name: string) => name === 'speed' ? 0.75 : true)
+
+    await act(async () => {
+      holder.current!.adjustSpeed(0.25)
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    await waitFor(() => expect(holder.current!.speed).toBe(0.75))
+  })
+})
+
+describe('usePlayer queued load cancellation', () => {
+  it('cancels a queued path before it reaches loadfile', async () => {
+    const { command } = await import('../mpvCommand')
+    const commandMock = vi.mocked(command)
+    const { getProperty } = await import('../mpvApi')
+    vi.mocked(getProperty).mockImplementation(async () => true)
+    let releaseFirst: (() => void) | null = null
+    const firstGate = new Promise<void>((r) => { releaseFirst = r })
+    const loadfilePaths: string[] = []
+    commandMock.mockImplementation((name: string, args?: unknown[]) => {
+      if (name === 'loadfile') {
+        const path = String(args?.[0])
+        loadfilePaths.push(path)
+        if (path === '/videos/first.mkv') return firstGate
+      }
+      return Promise.resolve()
+    })
+
+    const holder: { current: ReturnType<typeof usePlayer> | null } = { current: null }
+    function Harness() {
+      const player = usePlayer()
+      useEffect(() => {
+        holder.current = player
+      })
+      return null
+    }
+    render(<Harness />)
+    await waitFor(() => expect(holder.current!.ready).toBe(true))
+
+    const first = holder.current!.loadFile('/videos/first.mkv')
+    await waitFor(() => expect(loadfilePaths).toContain('/videos/first.mkv'))
+    const second = holder.current!.loadFile('/videos/second.mkv')
+    const secondRejection = expect(second).rejects.toMatchObject({ name: 'MpvLoadCancelledError' })
+    holder.current!.cancelLoad('/videos/second.mkv')
+
+    await act(async () => {
+      releaseFirst!()
+      await first
+      await secondRejection
+    })
+    expect(loadfilePaths).toEqual(['/videos/first.mkv'])
+  })
+})
+
+describe('usePlayer late load errors', () => {
+  it('notifies the caller when mpv fails after loadFile resolved', async () => {
+    const { command } = await import('../mpvCommand')
+    vi.mocked(command).mockImplementation(async () => {})
+    const { getProperty } = await import('../mpvApi')
+    vi.mocked(getProperty).mockImplementation(async () => true)
+    const onLoadError = vi.fn()
+    const holder: { current: ReturnType<typeof usePlayer> | null } = { current: null }
+    function Harness() {
+      const player = usePlayer(undefined, onLoadError)
+      useEffect(() => {
+        holder.current = player
+      })
+      return null
+    }
+    render(<Harness />)
+    await waitFor(() => expect(holder.current!.ready).toBe(true))
+    await waitFor(() => expect(mpvEventsCb).not.toBeNull())
+
+    await act(async () => {
+      await holder.current!.loadFile('/videos/late.mkv')
+    })
+    expect(onLoadError).not.toHaveBeenCalled()
+
+    act(() => {
+      mpvEventsCb!({ event: 'end-file', reason: 'error' })
+    })
+    expect(onLoadError).toHaveBeenCalledWith('/videos/late.mkv')
+  })
 })

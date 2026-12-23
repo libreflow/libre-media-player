@@ -19,7 +19,14 @@ describe('parseChapters', () => {
   })
 
   it('ignore les entrées sans temps valide', () => {
-    expect(parseChapters([{ time: undefined }, { time: 5 }, { time: Number.NaN }])).toEqual([
+    expect(parseChapters([
+      { time: undefined },
+      { time: null },
+      { time: true },
+      { time: '5' },
+      { time: 5 },
+      { time: Number.NaN },
+    ])).toEqual([
       { title: 'Chapitre 1', time: 5 },
     ])
   })

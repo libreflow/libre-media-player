@@ -15,7 +15,10 @@
   --color-text-muted: #b7b7c2;
   --color-text-faint: #8b8b96;
   --color-accent: #6c4bff;
-  --color-accent-hover: #7d5fff;
+  /* Hover légèrement plus FONCÉ, pas plus clair : le texte des boutons
+     primaires est blanc (#fff) et #7d5fff donnait un contraste de 4.23:1
+     (sous le seuil WCAG AA 4.5:1) -- #6a4df5 monte à ~5.3:1. */
+  --color-accent-hover: #6a4df5;
   --color-accent-soft: rgba(108, 75, 255, 0.25);
   --color-error: #ff9b9b;
   --color-error-bg: rgba(220, 60, 60, 0.15);
@@ -86,5 +89,42 @@ button {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+/* Thème clair : suivi de prefers-color-scheme. Les tokens ci-dessus sont
+   la version sombre ; on ne redéfinit ici QUE les couleurs (rayons, ombres
+   de flou, délais restent communs). Chaque paire texte/fond est vérifiée
+   WCAG AA par scripts/check-contrast.mjs pour LES DEUX thèmes. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+
+    --color-bg: #f5f5f8;
+    /* Glass clair : blanc translucide sur fond clair (le flou de backdrop
+       garde le texte lisible sur les scènes lumineuses). */
+    --color-bg-overlay: rgba(255, 255, 255, 0.55);
+    --color-text: #1e1e24;
+    --color-text-muted: #4b4b56;
+    --color-text-faint: #5f5f6b;
+    /* Accent assombri : #6c4bff ne donnait que ~4.1:1 sur fond clair
+       (texte accentué) -- #5a3de0 monte à ~6:1 ET garde le blanc du bouton
+       primaire au-dessus de 4.5:1. */
+    --color-accent: #5a3de0;
+    --color-accent-hover: #4a30c2;
+    --color-accent-soft: rgba(90, 61, 224, 0.18);
+    --color-error: #b3261e;
+    --color-error-bg: rgba(179, 38, 30, 0.1);
+    --color-error-border: rgba(179, 38, 30, 0.35);
+    --color-track: rgba(0, 0, 0, 0.28);
+    --color-hover: rgba(0, 0, 0, 0.08);
+    --color-hover-soft: rgba(0, 0, 0, 0.05);
+    --color-border-soft: rgba(0, 0, 0, 0.15);
+    --color-chapter: #5a3de0;
+    --color-chapter-marker: rgba(0, 0, 0, 0.5);
+
+    --shadow-float: 0 8px 32px rgba(0, 0, 0, 0.16);
+
+    --color-accent-bg: rgba(90, 61, 224, 0.1);
   }
 }

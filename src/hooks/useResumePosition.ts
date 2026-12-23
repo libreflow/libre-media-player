@@ -67,7 +67,7 @@ export function useResumePosition(ready: boolean, onBeforeSave?: () => Promise<v
     await saveResumePosition(oldPath, timePos, duration ?? 0, { sid: sid ?? undefined, aid: aid ?? undefined })
   }, [])
 
-  const onFileChangeIncoming = useCallback((path: string) => {
+  const onFileChangeIncoming = useCallback((path: string | null) => {
     stateRef.current = { path, timePos: null, duration: null, sid: null, aid: null }
   }, [])
 
@@ -94,14 +94,22 @@ export function useResumePosition(ready: boolean, onBeforeSave?: () => Promise<v
 
   // Also checkpoint when the window is about to close -- the periodic timer
   // alone could miss up to RESUME_SAVE_INTERVAL_MS of progress right before
-  // a clean quit. Await the save (not fire-and-forget): onCloseRequested's
-  // wrapper awaits this handler before letting the window actually close,
-  // so a bare `void checkpoint()` would race the write against process
-  // exit and could lose it.
+  // a clean quit. Tauri does NOT await async close listeners: without
+  // preventDefault() the window closes (and the process can exit) before
+  // the checkpoint's disk write lands. So: hold the close, await the save,
+  // then close for real. The `closing` flag lets that second close request
+  // through (close() re-triggers close-requested in Tauri 2).
+  // closingRef (not a `let`): reassigning a local inside the async close
+  // handler trips the react/immutability lint; a ref is the sanctioned pattern.
+  const closingRef = useRef(false)
   useEffect(() => {
     if (!ready) return
-    const unlistenPromise = getCurrentWindow().onCloseRequested(async () => {
+    const unlistenPromise = getCurrentWindow().onCloseRequested(async (event) => {
+      if (closingRef.current) return
+      event.preventDefault()
       await checkpoint()
+      closingRef.current = true
+      void getCurrentWindow().close()
     })
     // Promise-based detach instead of a `let` reassigned from the async
     // closure (react/immutability); see useShortcuts for the rationale.

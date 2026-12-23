@@ -1,32 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  init,
-  destroy,
-  observeProperties,
-  command,
   setProperty,
   getProperty,
-  type MpvObservableProperty,
-} from 'tauri-plugin-libmpv-api'
+  listenEvents,
+} from '../mpvApi'
+
+import { useMpvLifecycle, type MpvPropertyEvent } from './useMpvLifecycle'
+
+// mpv commands go through the app-side whitelisted `mpv_command` (the raw
+// plugin command IPC is denied to the webview -- see capabilities + lib.rs).
+import { command } from '../mpvCommand'
 import { loadSettings, updateSettings } from '../settings'
-import { describeLoadError } from '../mpvErrors'
+import { describeEndFileError, describeLoadError } from '../mpvErrors'
+
+import { MpvLoadCancelledError, isLoadCancelledError } from '../loadErrors'
 import { screenshotPath } from '../screenshot'
-import { exists } from '@tauri-apps/plugin-fs'
-import { userFacingMessage } from '../errors'
-import { t } from '../i18n'
+// Arbitrary-path existence probe, done app-side (path_exists): the webview
+// no longer holds the fs exists permission on "**".
+import { pathExists } from '../fsExists'
 import { useResumePosition } from './useResumePosition'
 import { nextPlaybackSpeed } from '../utils'
+import { createVolumeSaver } from '../volumeSaver'
 
-const OBSERVED_PROPERTIES = [
-  ['pause', 'flag'],
-  ['time-pos', 'double', 'none'],
-  ['duration', 'double', 'none'],
-  ['filename', 'string', 'none'],
-  ['volume', 'int64'],
-  // speed stays a plain double (never none: mpv defaults to 1, even with
-  // no file loaded), so the observer callback's value needs no null-case.
-  ['speed', 'double'],
-] as const satisfies MpvObservableProperty[]
+class MpvLoadEndedError extends Error {}
+
+type LoadToken = { path: string; error: MpvLoadEndedError | null; cancelled: boolean }
+
+function loadErrorMessage(error: unknown): string {
+  return error instanceof MpvLoadEndedError ? error.message : describeLoadError(error)
+}
+
+function throwIfLoadInterrupted(token: LoadToken): void {
+  if (token.error) throw token.error
+  if (token.cancelled) throw new MpvLoadCancelledError()
+}
 
 export interface PlayerState {
   ready: boolean
@@ -46,13 +53,17 @@ export function usePlayer(
   // loadGeneration identifies the mpv load that produced this callback
   // (incremented per loadfile and per stop) -- see loadGenerationRef below.
   onFileLoaded?: (path: string, loadGeneration: number) => void,
+  onLoadError?: (path: string) => void,
 ): PlayerState & {
   loadFile: (path: string) => Promise<void>
+  cancelLoad: (path: string) => void
+  loadingPathRef: React.MutableRefObject<string | null>
   loadInFlightRef: React.MutableRefObject<boolean>
   seekingRef: React.MutableRefObject<boolean>
   readyRef: React.MutableRefObject<boolean>
   whenReady: () => Promise<void>
   setTimePos: (t: number) => void
+  resyncTimePos: () => Promise<void>
   togglePause: () => void
   setVolume: (v: number) => void
   // mpv's audio-delay property (seconds, negative = audio earlier). Kept in
@@ -83,43 +94,19 @@ export function usePlayer(
   // successful load.
   clearError: () => void
 } {
-  const [ready, setReady] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [filename, setFilename] = useState<string | null>(null)
   const [paused, setPaused] = useState(true)
   const [timePos, setTimePos] = useState<number | null>(null)
+  const nativeTimePosRef = useRef<number | null>(null)
   const [duration, setDuration] = useState<number | null>(null)
   const [volume, setVolumeState] = useState(100)
   const [audioDelay, setAudioDelayState] = useState(0)
   const [subDelay, setSubDelayState] = useState(0)
   const [speed, setSpeedState] = useState(1)
   const speedRef = useRef(1)
+  const speedOperationRef = useRef(0)
   const seekingRef = useRef(false)
-  const readyRef = useRef(false)
   const pausedRef = useRef(true)
-  // Resolved once the player's mpv init completes successfully -- lets
-  // callers (file association) await readiness instead of polling readyRef.
-  // Re-installed on every mount cycle so a StrictMode unmount/remount can't
-  // leave callers waiting on a promise from a destroyed player.
-  const readyPromiseRef = useRef<Promise<void>>(Promise.resolve())
-  const whenReady = useCallback(() => readyPromiseRef.current, [])
-  // Guards against StrictMode's double-mount racing two concurrent init()
-  // calls against an mpv instance that only tolerates one.
-  const initPromiseRef = useRef<Promise<unknown> | null>(null)
-  // Cancellation signal + observeProperties unlisten for the CURRENT init
-  // cycle. doInit stores the unlisten here once observeProperties resolves
-  // so the effect cleanup (and retryInit) can always tear it down, even if
-  // the component unmounts while observeProperties is still in flight.
-  const initSignalRef = useRef<{ cancelled: boolean } | null>(null)
-  const observeUnlistenRef = useRef<(() => void) | null>(null)
-  // Resolver for the current readiness promise, stored in a ref so
-  // retryInit can resolve it after a successful re-init.
-  // True while a doInit cycle is running (between its start and its
-  // settle). retryInit refuses to start a second cycle while this is
-  // set -- two concurrent native init() calls are the double-click race
-  // fixed alongside this flag.
-  const initInFlightRef = useRef(false)
-  const readyResolveRef = useRef<(() => void) | null>(null)
   // Full path of the currently loaded file, as passed to loadFile -- NOT
   // the same as `filename` (mpv's observed 'filename' property is just the
   // basename, which is ambiguous as a resume-map key across directories).
@@ -130,6 +117,17 @@ export function usePlayer(
   // "same path reloaded" (mpv discarded sub-add tracks; the sidecar must be
   // re-added -- repeat loop, stop then reopen from recents).
   const loadGenerationRef = useRef(0)
+  const loadEpochRef = useRef(0)
+  const activeLoadRef = useRef<LoadToken | null>(null)
+  const loadTokensRef = useRef(new Set<LoadToken>())
+  const loadingPathRef = useRef<string | null>(null)
+
+  // Debounced volume persistence (module-pure saver, see volumeSaver.ts) --
+  // lazy-init ref (the one ref write allowed during render).
+  const volumeSaverRef = useRef<ReturnType<typeof createVolumeSaver> | null>(null)
+  if (volumeSaverRef.current == null) {
+    volumeSaverRef.current = createVolumeSaver((v) => void updateSettings({ volume: v }))
+  }
 
   // Reads the current audio/sub track selection from mpv into the resume
   // tracking state. Reading per-save (rather than in the property observer)
@@ -142,12 +140,8 @@ export function usePlayer(
     // every resume checkpoint, including the AWAITED one on window close --
     // without this, a volume changed within the 600ms debounce window was
     // lost when quitting right after adjusting it.
-    if (volumeSaveTimerRef.current) {
-      clearTimeout(volumeSaveTimerRef.current)
-      volumeSaveTimerRef.current = null
-    }
-    const pendingVolume = pendingVolumeRef.current
-    pendingVolumeRef.current = null
+    // Flush a pending debounced volume save synchronously.
+    const pendingVolume = volumeSaverRef.current?.flush() ?? null
     if (pendingVolume != null) await updateSettings({ volume: pendingVolume })
     try {
       const [sid, aid] = await Promise.all([
@@ -160,84 +154,72 @@ export function usePlayer(
     }
   }, [])
 
+  // mpv native lifecycle (init/observe/ready/error/retry/destroy) vit dans
+  // son propre hook -- usePlayer n'orchestre plus que la lecture.
+  const onPropertyRef = useRef<(event: MpvPropertyEvent) => void>(() => {})
+  const onReadyRef = useRef<() => void>(() => {})
+  const lifecycle = useMpvLifecycle({
+    onProperty: useCallback((event: MpvPropertyEvent) => onPropertyRef.current(event), []),
+    onReady: useCallback(() => onReadyRef.current(), []),
+  })
+  const { ready, error, setError, retryInit, clearError, whenReady, readyRef } = lifecycle
+
   const resume = useResumePosition(ready, captureTrackSelection)
-  trackSelectionRef.current = resume.trackSelection
   // Keep the latest onFileLoaded callback reachable from the stable
   // loadFile without re-creating loadFile (and the listeners that depend
   // on its identity) on every render.
   const onFileLoadedRef = useRef(onFileLoaded)
-  onFileLoadedRef.current = onFileLoaded
+  const onLoadErrorRef = useRef(onLoadError)
+  // React 19 rule (react.dev): never write ref.current during render --
+  // sync the latest callback/trackSelection in an effect instead. They
+  // only need to be current at the moment the callbacks actually run.
+  useEffect(() => {
+    trackSelectionRef.current = resume.trackSelection
+    onFileLoadedRef.current = onFileLoaded
+    onLoadErrorRef.current = onLoadError
+  }, [resume.trackSelection, onFileLoaded, onLoadError])
 
-  // Initialize mpv once, embedded in this window. The effect body is
-  // extracted into a retryable `doInitInner` so a failed init (missing
-  // libmpv DLL, GPU init error, ...) can be retried by the user instead of
-  // leaving the app stuck on the error banner forever.
-  const doInitInner = useCallback(async (signal: { cancelled: boolean }) => {
-    // Reuse the in-flight (or completed) init across StrictMode's
-    // unmount/remount cycle instead of calling init() twice.
-    if (!initPromiseRef.current) {
-      initPromiseRef.current = init({
-        initialOptions: {
-          vo: 'gpu-next',
-          hwdec: 'auto-safe',
-          'keep-open': 'always',
-          'force-window': 'yes',
-          // mpv KEEPS runtime option changes from one file to the next
-          // ("Normally, mpv will try to keep all settings when playing the
-          // next file") -- the React-side resets in loadFileInner assumed
-          // the opposite, desyncing the mirror state when a file was
-          // opened at a non-default speed/delay. Declaring the resets
-          // here makes mpv itself restore the defaults on every loadfile.
-          'reset-on-next-file': 'speed,audio-delay,sub-delay',
-        },
-        observedProperties: OBSERVED_PROPERTIES,
-      })
+  // mpv property observer -> React state + resume tracking, passed to the
+  // lifecycle through onPropertyRef (declared before the lifecycle call).
+  const onMpvProperty = useCallback((event: MpvPropertyEvent) => {
+    switch (event.name) {
+      case 'pause':
+        pausedRef.current = event.data
+        setPaused(event.data)
+        // Checkpoint immediately on pause -- the user stopping to step away
+        // is exactly the moment a resume point matters most.
+        if (event.data) void resume.checkpoint()
+        break
+      case 'time-pos':
+        // Skip the transition window: the OLD file keeps emitting until the
+        // new one starts, and after onFileChangeIncoming the tracked path
+        // already points at the NEW file -- a tick landing in that gap saved
+        // A's position under B's key (see loadFileInner's comments).
+        if (loadInFlightRef.current) break
+        nativeTimePosRef.current = event.data
+        resume.track({ timePos: event.data })
+        if (!seekingRef.current) setTimePos(event.data)
+        break
+      case 'duration':
+        resume.track({ duration: event.data })
+        setDuration(event.data)
+        break
+      case 'filename':
+        setFilename(event.data)
+        break
+      case 'volume':
+        setVolumeState(event.data)
+        break
+      case 'speed':
+        speedRef.current = event.data
+        setSpeedState(event.data)
+        break
     }
-    await initPromiseRef.current
-    if (signal.cancelled) return
-    const unlisten = await observeProperties(OBSERVED_PROPERTIES, (event) => {
-      switch (event.name) {
-        case 'pause':
-          pausedRef.current = event.data
-          setPaused(event.data)
-          // Checkpoint immediately on pause -- the user stopping to
-          // step away is exactly the moment a resume point matters
-          // most, don't wait for the next periodic tick.
-          if (event.data) void resume.checkpoint()
-          break
-        case 'time-pos':
-          // Skip the transition window: the OLD file keeps emitting until
-          // the new one starts, and after onFileChangeIncoming the tracked
-          // path already points at the NEW file -- a tick landing in that
-          // gap saved A's position under B's key (the guard documented in
-          // loadFileInner's comments, applied here where the ticks land).
-          if (loadInFlightRef.current) break
-          resume.track({ timePos: event.data })
-          if (!seekingRef.current) setTimePos(event.data)
-          break
-        case 'duration':
-          resume.track({ duration: event.data })
-          setDuration(event.data)
-          break
-        case 'filename':
-          setFilename(event.data)
-          break
-        case 'volume':
-          setVolumeState(event.data)
-          break
-        case 'speed':
-          speedRef.current = event.data
-          setSpeedState(event.data)
-          break
-      }
-    })
-    if (signal.cancelled) {
-      unlisten()
-      return
-    }
-    observeUnlistenRef.current = unlisten
-    // Restore the persisted volume once the player is up (mpv's own
-    // default is 100 and would otherwise override the saved value).
+  }, [resume])
+
+  // Restore the persisted volume once the player is up (mpv's own default is
+  // 100 and would otherwise override the saved value).
+  const restoreVolume = useCallback(async () => {
     try {
       const { volume: saved } = await loadSettings()
       await setProperty('volume', saved)
@@ -245,84 +227,28 @@ export function usePlayer(
     } catch {
       // best-effort; default volume (100) stays
     }
-    if (signal.cancelled) return
-    setError(null)
-    setReady(true)
-    readyRef.current = true
-    readyResolveRef.current?.()
-    readyResolveRef.current = null
-  }, [resume])
-
-  // Wrapper around doInitInner that tracks the in-flight state so
-  // retryInit can refuse to start a second concurrent init cycle.
-  const doInit = useCallback(async (signal: { cancelled: boolean }) => {
-    initInFlightRef.current = true
-    try {
-      await doInitInner(signal)
-    } finally {
-      initInFlightRef.current = false
-    }
-  }, [doInitInner])
-
-  // Manual retry after a failed init: clears the cached init promise (the
-  // old one already rejected, keeping it would make every retry await the
-  // same rejection) and re-runs doInit.
-  //
-  // An in-flight init is outright IGNORED, not cancelled-and-replaced:
-  // replacing it would null initPromiseRef before the old doInit assigned
-  // its promise, and the new doInit would then start a SECOND native
-  // init() while the first is still running. When no init is in flight
-  // (the failed case the button exists for), the rejected cached promise
-  // is cleared and init re-runs.
-  const clearError = useCallback(() => setError(null), [])
-
-  const retryInit = useCallback(() => {
-    if (initInFlightRef.current) return
-    if (initSignalRef.current) initSignalRef.current.cancelled = true
-    observeUnlistenRef.current?.()
-    observeUnlistenRef.current = null
-    initPromiseRef.current = null
-    setError(null)
-    setReady(false)
-    readyRef.current = false
-    const signal = { cancelled: false }
-    initSignalRef.current = signal
-    readyPromiseRef.current = new Promise<void>((resolve) => {
-      readyResolveRef.current = resolve
-    })
-    void doInit(signal).catch((e) => {
-      if (signal.cancelled) return
-      setError(userFacingMessage(t('errInitEngine'), e).message)
-    })
-  }, [doInit])
+  }, [])
 
   useEffect(() => {
-    readyPromiseRef.current = new Promise<void>((resolve) => {
-      readyResolveRef.current = resolve
-    })
-    const signal = { cancelled: false }
-    initSignalRef.current = signal
+    onPropertyRef.current = onMpvProperty
+    onReadyRef.current = () => void restoreVolume()
+  }, [onMpvProperty, restoreVolume])
 
-    void doInit(signal).catch((e) => {
-      if (signal.cancelled) return
-      // Same mapping as retryInit: the raw technical reason (e.g. a missing
-      // DLL name) must not leak to the banner -- only the summary.
-      setError(userFacingMessage(t('errInitEngine'), e).message)
-    })
-
-    return () => {
-      signal.cancelled = true
-      observeUnlistenRef.current?.()
-      observeUnlistenRef.current = null
-      // Only destroy when init actually completed; otherwise a StrictMode
-      // double-mount would call destroy() on an uninitialized player.
-      if (readyRef.current) {
-        readyRef.current = false
-        void destroy().catch(() => {})
+  const resyncTimePos = useCallback(async () => {
+    try {
+      const actual = await getProperty('time-pos', 'double')
+      if (actual != null) {
+        nativeTimePosRef.current = actual
+        resume.track({ timePos: actual })
+        if (!seekingRef.current) setTimePos(actual)
+        return
       }
+    } catch {
+      // Fall back to the last observed native position below.
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: resume's callbacks are stable (useCallback with [] deps)
-  }, [doInit])
+    const actual = nativeTimePosRef.current
+    if (!seekingRef.current) setTimePos(actual)
+  }, [resume])
 
   // The control bar used to reserve a bottom video margin via
   // setVideoMarginRatio so the picture never sat under it -- but that
@@ -337,14 +263,86 @@ export function usePlayer(
   // flushes it before persisting resume state); this cleanup only guards
   // dev StrictMode remounts, where dropping the save is harmless (the next
   // mount re-reads the persisted settings).
-  useEffect(() => () => {
-    if (volumeSaveTimerRef.current) {
-      clearTimeout(volumeSaveTimerRef.current)
-      volumeSaveTimerRef.current = null
-    }
-  }, [])
+  useEffect(() => () => volumeSaverRef.current?.cancel(), [])
 
-  const loadFileInner = useCallback(async (path: string) => {
+  // Post-load enrichment after a SUCCESSFUL loadfile: read back the real
+  // pause state, apply the resume position and the remembered track
+  // selection. Best-effort by design -- the file IS loading, so a failure
+  // here (mpv busy on getProperty, resume store hiccup) must NOT bubble to
+  // loadFileInner's outer catch and show "Impossible de lire ce fichier"
+  // while the video actually plays.
+  const finalizeLoad = useCallback(async (path: string, token: LoadToken) => {
+    // mpv starts playback automatically on loadfile; read the REAL state
+    // back instead of assuming one, since observeProperties only fires on
+    // CHANGE and never emits if our guess already matched reality.
+    try {
+      const actuallyPaused = await getProperty('pause', 'flag')
+      if (token.error || token.cancelled) return
+      pausedRef.current = actuallyPaused ?? false
+      setPaused(actuallyPaused ?? false)
+    } catch {
+      if (token.error || token.cancelled) return
+      // keep the current mirror
+    }
+    // Resume where we left off, if we have a remembered position for
+    // THIS exact path (not just "some" file -- see getResumePosition's
+    // own threshold logic for "too close to start"/"already finished").
+    // Best-effort with a short retry: mpv executes loadfile asynchronously
+    // and a seek issued before the file is fully up can be rejected with
+    // "error running command" -- the file itself loads and plays fine, so
+    // this must NOT fail the whole load.
+    try {
+      const resumeAt = await resume.resumeAt(path)
+      if (token.error || token.cancelled) return
+      if (resumeAt != null && currentPathRef.current === path) {
+        const seekResume = async (attempts: number): Promise<boolean> => {
+          if (token.error || token.cancelled) return false
+          try {
+            await command('seek', [resumeAt, 'absolute'])
+            return !token.error && !token.cancelled
+          } catch {
+            if (!token.error && !token.cancelled && attempts > 0 && currentPathRef.current === path) {
+              await new Promise((r) => setTimeout(r, 100))
+              return seekResume(attempts - 1)
+            }
+            return false
+          }
+        }
+        if (await seekResume(5) && !token.error && !token.cancelled) {
+          nativeTimePosRef.current = resumeAt
+          resume.track({ timePos: resumeAt })
+          setTimePos(resumeAt)
+        }
+      }
+    } catch {
+      if (token.error || token.cancelled) return
+      // no resume applied; playback starts from 0
+    }
+    // Restore the remembered audio/sub track selection, if any. Track ids
+    // refer to THIS file's track-list (ids are per-file in mpv), so a bad
+    // id (file changed since) is rejected by mpv and ignored here.
+    try {
+      const tracks = await resume.resumeTracks(path)
+      if (token.error || token.cancelled) return
+      if (tracks && currentPathRef.current === path) {
+        if (tracks.sid != null) {
+          await setProperty('sid', tracks.sid)
+          if (token.error || token.cancelled) return
+        }
+        if (tracks.aid != null) {
+          await setProperty('aid', tracks.aid)
+          if (token.error || token.cancelled) return
+        }
+      }
+    } catch {
+      if (token.error || token.cancelled) return
+      // best-effort; defaults apply
+    }
+    if (token.error || token.cancelled) return
+    onFileLoadedRef.current?.(path, loadGenerationRef.current)
+  }, [resume])
+
+  const loadFileInner = useCallback(async (path: string, token: LoadToken) => {
     setError(null)
     // Grab the outgoing file's resume state synchronously, BEFORE loadfile:
     // the old file keeps emitting time-pos/pause events for as long as the
@@ -353,87 +351,41 @@ export function usePlayer(
     // succeeds -- resetting earlier let the old file's positions be saved
     // under the new file's key (see the checkpoint in the observer).
     await resume.onFileChangeOutgoing()
+    throwIfLoadInterrupted(token)
+    const previousPath = currentPathRef.current
+    currentPathRef.current = path
     try {
-      const previousPath = currentPathRef.current
-      currentPathRef.current = path
-      try {
-        await command('loadfile', [path])
-      } catch (e) {
-        // Restore the previous file's tracking on failure so the seek/resume
-        // logic doesn't point at a file that never actually loaded.
-        currentPathRef.current = previousPath
-        throw e
-      }
-      loadGenerationRef.current += 1
-      // The new file owns the tracking from here on.
-      resume.onFileChangeIncoming(path)
-      // Observed properties only fire on CHANGE -- without this reset the
-      // seek bar kept showing the previous file's duration/position until
-      // the new file's first events landed.
-      setDuration(null)
-      setTimePos(null)
-      // A/V and subtitle delay compensation are per-file diagnostics, not a
-      // preference: mpv resets them on loadfile, so mirroring that reset in
-      // React state keeps the UI honest (roadmap #55/#59). Playback speed
-      // is reset the same way (mpv restores speed=1 on loadfile).
-      setAudioDelayState(0)
-      setSubDelayState(0)
-      speedRef.current = 1
-      setSpeedState(1)
-      // mpv starts playback automatically on loadfile; read the REAL state
-      // back instead of assuming one, since observeProperties only fires on
-      // CHANGE and never emits if our guess already matched reality.
-      const actuallyPaused = await getProperty('pause', 'flag')
-      pausedRef.current = actuallyPaused ?? false
-      setPaused(actuallyPaused ?? false)
-      // Resume where we left off, if we have a remembered position for
-      // THIS exact path (not just "some" file -- see getResumePosition's
-      // own threshold logic for "too close to start"/"already finished").
-      // Best-effort with a short retry: mpv executes loadfile asynchronously
-      // and a seek issued before the file is fully up can be rejected with
-      // "error running command" -- the file itself loads and plays fine, so
-      // this must NOT fail the whole load (it used to bubble up to the
-      // catch below and show "Impossible de lire ce fichier" while the
-      // video played normally).
-      const resumeAt = await resume.resumeAt(path)
-      if (resumeAt != null && currentPathRef.current === path) {
-        const seekResume = async (attempts: number): Promise<boolean> => {
-          try {
-            await command('seek', [resumeAt, 'absolute'])
-            return true
-          } catch {
-            if (attempts > 0 && currentPathRef.current === path) {
-              await new Promise((r) => setTimeout(r, 100))
-              return seekResume(attempts - 1)
-            }
-            return false
-          }
-        }
-        if (await seekResume(5)) {
-          resume.track({ timePos: resumeAt })
-          setTimePos(resumeAt)
-        }
-      }
-      // Restore the remembered audio/sub track selection, if any. Track ids
-      // refer to THIS file's track-list (ids are per-file in mpv), so a bad
-      // id (file changed since) is rejected by mpv and ignored here.
-      try {
-        const tracks = await resume.resumeTracks(path)
-        if (tracks && currentPathRef.current === path) {
-          if (tracks.sid != null) await setProperty('sid', tracks.sid)
-          if (tracks.aid != null) await setProperty('aid', tracks.aid)
-        }
-      } catch {
-        // best-effort; defaults apply
-      }
-      onFileLoadedRef.current?.(path, loadGenerationRef.current)
+      await command('loadfile', [path])
     } catch (e) {
-      setError(describeLoadError(e))
-      // Re-throw so callers (playlist playIndex) can detect the failure;
-      // the UI error is already surfaced via setError above.
+      // Restore the previous file's tracking on failure so the seek/resume
+      // logic doesn't point at a file that never actually loaded.
+      currentPathRef.current = previousPath
       throw e
     }
-  }, [resume])
+    throwIfLoadInterrupted(token)
+    loadGenerationRef.current += 1
+    // The new file owns the tracking from here on.
+    resume.onFileChangeIncoming(path)
+    // Observed properties only fire on CHANGE -- without this reset the
+    // seek bar kept showing the previous file's duration/position until
+    // the new file's first events landed.
+    setDuration(null)
+    setTimePos(null)
+    nativeTimePosRef.current = null
+    // A/V and subtitle delay compensation are per-file diagnostics, not a
+    // preference: mpv resets them on loadfile, so mirroring that reset in
+    // React state keeps the UI honest (roadmap #55/#59). Playback speed
+    // is reset the same way (mpv restores speed=1 on loadfile).
+    setAudioDelayState(0)
+    setSubDelayState(0)
+    speedOperationRef.current += 1
+    speedRef.current = 1
+    setSpeedState(1)
+    // Post-load enrichment (pause read-back, resume seek, track restore)
+    // is best-effort inside finalizeLoad -- see its comment.
+    await finalizeLoad(path, token)
+    throwIfLoadInterrupted(token)
+  }, [resume, finalizeLoad, setError])
 
   // Serializes loadFile calls: two concurrent loadfile commands against the
   // same mpv instance (e.g. a double-clicked file arriving while an EOF
@@ -442,12 +394,37 @@ export function usePlayer(
   const loadChainRef = useRef<Promise<void>>(Promise.resolve())
   const loadInFlightRef = useRef(false)
 
+  const cancelLoad = useCallback((path: string) => {
+    // Tokens are registered at call time, so this also cancels queued loads
+    // which have not reached the native loadfile command yet.
+    for (const token of loadTokensRef.current) {
+      if (token.path === path) token.cancelled = true
+    }
+  }, [])
+
   const loadFile = useCallback((path: string) => {
+    const token: LoadToken = { path, error: null, cancelled: false }
+    loadTokensRef.current.add(token)
+    const requestEpoch = loadEpochRef.current
     const run = loadChainRef.current.then(async () => {
-      loadInFlightRef.current = true
       try {
-        await loadFileInner(path)
+        if (token.cancelled || requestEpoch !== loadEpochRef.current) {
+          throw new MpvLoadCancelledError()
+        }
+        activeLoadRef.current = token
+        loadingPathRef.current = path
+        loadInFlightRef.current = true
+        await loadFileInner(path, token)
+        throwIfLoadInterrupted(token)
+      } catch (e) {
+        if (!isLoadCancelledError(e)) setError(loadErrorMessage(e))
+        throw e
       } finally {
+        loadTokensRef.current.delete(token)
+        if (activeLoadRef.current === token) {
+          activeLoadRef.current = null
+          loadingPathRef.current = null
+        }
         loadInFlightRef.current = false
       }
     })
@@ -455,21 +432,61 @@ export function usePlayer(
     // would both log noise and kill the chain).
     loadChainRef.current = run.catch(() => {})
     return run
-  }, [loadFileInner])
+  }, [loadFileInner, setError])
+
+  // loadfile can resolve before mpv discovers that the file is unreadable.
+  // Associate end-file/error with the active load so playIndex and recents
+  // do not treat that asynchronous failure as a successful open. Playlist
+  // still handles errors outside an active load; this listener covers the
+  // transition window where usePlaylist intentionally ignores end-file.
+  useEffect(() => {
+    if (!ready) return
+    const unlistenPromise = listenEvents((event) => {
+      if (event.event !== 'end-file' || event.reason !== 'error') return
+      const token = activeLoadRef.current
+      // Also notify after loadFile has resolved: mpv can report a corrupt
+      // file just after the command promise, and recents must not keep it.
+      const path = token?.path ?? currentPathRef.current
+      if (path) onLoadErrorRef.current?.(path)
+      if (!token || token.error || token.cancelled) return
+      const error = new MpvLoadEndedError(describeEndFileError())
+      token.error = error
+      setError(error.message)
+    })
+    return () => {
+      void unlistenPromise.then((unlisten) => unlisten(), () => {})
+    }
+  }, [ready, setError])
 
   // Audio/sub delay compensation (roadmap #55/#58/#59). mpv's properties
   // are the single source of truth; React state mirrors them for display.
   // Applied with += semantics (mpv accepts additive assignments like
   // "audio-delay +0.1" through setProperty as a plain string value).
+  // Optimistic flip for instant OSD feedback, then resync from mpv (the
+  // source of truth): audio-delay/sub-delay are NOT in OBSERVED_PROPERTIES,
+  // so a rejected `add` would otherwise leave the React state diverged from
+  // mpv forever. The resync runs on success AND on failure.
+  const resyncDelay = useCallback((prop: 'audio-delay' | 'sub-delay', set: (v: number) => void) => {
+    void getProperty(prop, 'double')
+      .then((v) => {
+        if (v != null) set(v)
+      })
+      .catch(() => {})
+  }, [])
+
   const adjustAudioDelay = useCallback((delta: number) => {
     setAudioDelayState((d) => d + delta)
-    void command('add', ['audio-delay', delta]).catch(() => {})
-  }, [])
+    void command('add', ['audio-delay', delta])
+      .catch(() => {})
+      .finally(() => resyncDelay('audio-delay', setAudioDelayState))
+  }, [resyncDelay])
 
   const adjustSubDelay = useCallback((delta: number) => {
     setSubDelayState((d) => d + delta)
-    void command('add', ['sub-delay', delta]).catch(() => {})
-  }, [])
+    void command('add', ['sub-delay', delta])
+      .catch(() => {})
+      .finally(() => resyncDelay('sub-delay', setSubDelayState))
+  }, [resyncDelay])
 
   // Playback speed (< / > shortcuts): mpv's `speed` property is the source
   // of truth, mirrored in React state for the OSD. The clamped next value
@@ -477,10 +494,29 @@ export function usePlayer(
   // observer round-trip.
   const adjustSpeed = useCallback((delta: number): number => {
     const apply = (): number => {
-      const next = nextPlaybackSpeed(speedRef.current, delta)
+      const previous = speedRef.current
+      const next = nextPlaybackSpeed(previous, delta)
+      const operation = ++speedOperationRef.current
       speedRef.current = next
       setSpeedState(next)
-      void setProperty('speed', next).catch(() => {})
+      void setProperty('speed', next).catch(() => {
+        if (operation !== speedOperationRef.current) return
+        // The optimistic mirror must not stay wrong when mpv rejects the
+        // change. Read the native value back; if that also fails, restore
+        // the last known value rather than leaving a permanent divergence.
+        void getProperty('speed', 'double')
+          .then((actual) => {
+            if (operation !== speedOperationRef.current) return
+            const value = actual ?? previous
+            speedRef.current = value
+            setSpeedState(value)
+          })
+          .catch(() => {
+            if (operation !== speedOperationRef.current) return
+            speedRef.current = previous
+            setSpeedState(previous)
+          })
+      })
       return next
     }
     // A load is mid-flight: mpv applies reset-on-next-file when the new
@@ -515,105 +551,153 @@ export function usePlayer(
   // and flips hasMedia to false. The local state resets mirror loadFileInner's
   // post-load resets (observed properties only fire on CHANGE, so a leftover
   // duration/timePos would otherwise survive on the UI side).
-  const stopPlayback = useCallback(async () => {
-    // Checkpoint the position BEFORE stopping: the periodic timer saves at
-    // most every RESUME_SAVE_INTERVAL_MS (5s), so removing the playing item
-    // from the queue or clearing the queue used to silently drop up to 5
-    // seconds of progress for a file the user intentionally keeps around.
-    // Await it -- stop discards the tracked position right after, so a
-    // fire-and-forget save could still race the stop.
-    await resume.checkpoint().catch(() => {})
-    setPaused(true)
-    pausedRef.current = true
-    setDuration(null)
-    setTimePos(null)
-    setFilename(null)
-    // Reset the mirrored speed too: 'stop' keeps mpv's runtime speed (the
-    // actual value is restored by reset-on-next-file at the next loadfile)
-    // and the home screen would otherwise show a stale ×0.5 chip.
-    speedRef.current = 1
-    setSpeedState(1)
-    // Invalidate the current load generation: mpv's stop discards tracks
-    // added via sub-add, so a later reopen of the SAME path must re-run the
-    // sidecar load (a bare path-based guard used to skip it).
+  const stopPlayback = useCallback(() => {
+    // Invalidate immediately, before awaiting anything: finalization and
+    // queued loads must not call onFileLoaded or commit a removed file.
+    loadEpochRef.current += 1
+    if (activeLoadRef.current) activeLoadRef.current.cancelled = true
+    // mpv's stop discards tracks added via sub-add, so a later reopen of the
+    // SAME path must re-run the sidecar load.
     loadGenerationRef.current += 1
-    await command('stop')
+    speedOperationRef.current += 1
+
+    // Use the same chain as loadFile. Besides preventing native loadfile/stop
+    // races, this makes a load requested after stop queue behind the stop.
+    const run = loadChainRef.current.then(async () => {
+      // Checkpoint the position BEFORE stopping; stop discards the tracked
+      // position immediately afterwards.
+      await resume.checkpoint().catch(() => {})
+      resume.onFileChangeIncoming(null)
+      currentPathRef.current = null
+      setPaused(true)
+      pausedRef.current = true
+      setDuration(null)
+      setTimePos(null)
+      nativeTimePosRef.current = null
+      setFilename(null)
+      // 'stop' keeps mpv's runtime speed; the next loadfile restores 1.
+      speedRef.current = 1
+      setSpeedState(1)
+      await command('stop')
+    })
+    loadChainRef.current = run.catch(() => {})
+    return run
   }, [resume])
 
-  // Screenshot capture: mpv refuses to overwrite an existing file and
-  // errors on a collision, so the destination name is computed from the
-  // set of PNGs that already exist -- both captured this session (the
+  // Screenshot capture: mpv's screenshot-to-file OVERWRITES an existing
+  // file (mpv manual: "the file is overwritten if it already exists"), so
+  // the destination name is computed from the set of PNGs that already
+  // exist to KEEP previous captures -- both from this session (the
   // in-memory set) and on disk from previous runs (exists()). Without the
-  // disk probe, the second launch of the app always collided with the
-  // previous session's "movie.1.png" and the capture failed.
+  // disk probe, a second launch of the app would overwrite the previous
+  // session's "movie.1.png".
   const screenshotTakenRef = useRef(new Set<string>())
+  const screenshotChainRef = useRef<Promise<unknown>>(Promise.resolve())
   const takeScreenshot = useCallback(async (): Promise<string> => {
     const videoPath = currentPathRef.current
     if (!videoPath) throw new Error('aucune vidéo en lecture')
-    const dest = await screenshotPath(videoPath, screenshotTakenRef.current, exists)
-    // Reserve the destination BEFORE the round-trip: two rapid presses
-    // (key auto-repeat) computed the SAME free name while the first
-    // capture was in flight, and mpv refuses to overwrite -- the second
-    // one always failed. Rolled back when the capture truly fails, so
-    // the slot stays usable.
-    screenshotTakenRef.current.add(dest.toLowerCase())
-    try {
-      await command('screenshot-to-file', [dest, 'subtitles'])
-    } catch (e) {
-      screenshotTakenRef.current.delete(dest.toLowerCase())
-      throw e
-    }
-    return dest
+    // Serialize the complete allocation + native capture. Reserving only
+    // after await screenshotPath() left a race where two callers both chose
+    // the same free PNG while the disk probes were pending.
+    const run = screenshotChainRef.current.then(async () => {
+      if (currentPathRef.current !== videoPath) {
+        throw new Error('vidéo changée pendant la capture')
+      }
+      const dest = await screenshotPath(videoPath, screenshotTakenRef.current, pathExists)
+      // Reserve before the native round-trip; roll back on failure so the
+      // slot remains reusable.
+      screenshotTakenRef.current.add(dest.toLowerCase())
+      try {
+        await command('screenshot-to-file', [dest, 'subtitles'])
+      } catch (e) {
+        screenshotTakenRef.current.delete(dest.toLowerCase())
+        throw e
+      }
+      return dest
+    })
+    screenshotChainRef.current = run.catch(() => {})
+    return run
   }, [])
 
   // Debounced persistence for the volume: the slider fires setVolume on
   // every input event during a drag (~60/s), and persisting on each call
   // meant a settings.json read+write per tick. React state and mpv stay
   // instant; only the disk write waits for the value to settle.
-  const volumeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingVolumeRef = useRef<number | null>(null)
   const setVolume = useCallback((v: number) => {
     setVolumeState(v)
     void setProperty('volume', v).catch(() => {})
-    pendingVolumeRef.current = v
-    if (volumeSaveTimerRef.current) clearTimeout(volumeSaveTimerRef.current)
-    volumeSaveTimerRef.current = setTimeout(() => {
-      volumeSaveTimerRef.current = null
-      pendingVolumeRef.current = null
-      void updateSettings({ volume: v })
-    }, 600)
+    volumeSaverRef.current?.set(v)
   }, [])
 
-  return {
-    ready,
-    error,
-    filename,
-    paused,
-    // Optimistic mirror (togglePause flips it immediately; the React state
-    // only follows the mpv observer). Callers needing the CURRENT pause
-    // state at interaction time (the App pause flash) read this instead of
-    // the possibly-stale state value.
-    pausedRef,
-    timePos,
-    duration,
-    volume,
-    loadFile,
-    loadInFlightRef,
-    seekingRef,
-    readyRef,
-    whenReady,
-    setTimePos,
-    togglePause,
-    setVolume,
-    adjustAudioDelay,
-    audioDelay,
-    adjustSubDelay,
-    subDelay,
-    adjustSpeed,
-    speed,
-    stopPlayback,
-    takeScreenshot,
-    retryInit,
-    clearError,
-  }
+  // Memoized so consumers that depend on individual fields (App's
+  // takeScreenshot / setVolumeWithOsd useCallbacks take `player` as a dep)
+  // don't get a fresh object -- and fresh callbacks -- on every mpv tick.
+  return useMemo(
+    () => ({
+      ready,
+      error,
+      filename,
+      paused,
+      // Optimistic mirror (togglePause flips it immediately; the React state
+      // only follows the mpv observer). Callers needing the CURRENT pause
+      // state at interaction time (the App pause flash) read this instead of
+      // the possibly-stale state value.
+      pausedRef,
+      timePos,
+      duration,
+      volume,
+      loadFile,
+      cancelLoad,
+      loadingPathRef,
+      loadInFlightRef,
+      seekingRef,
+      readyRef,
+      whenReady,
+      setTimePos,
+      resyncTimePos,
+      togglePause,
+      setVolume,
+      adjustAudioDelay,
+      audioDelay,
+      adjustSubDelay,
+      subDelay,
+      adjustSpeed,
+      speed,
+      stopPlayback,
+      takeScreenshot,
+      retryInit,
+      clearError,
+    }),
+    [
+      ready,
+      error,
+      filename,
+      paused,
+      pausedRef,
+      timePos,
+      duration,
+      volume,
+      loadFile,
+      cancelLoad,
+      loadingPathRef,
+      loadInFlightRef,
+      seekingRef,
+      readyRef,
+      whenReady,
+      setTimePos,
+      resyncTimePos,
+      togglePause,
+      setVolume,
+      adjustAudioDelay,
+      audioDelay,
+      adjustSubDelay,
+      subDelay,
+      adjustSpeed,
+      speed,
+      stopPlayback,
+      takeScreenshot,
+      retryInit,
+      clearError,
+    ],
+  )
 }

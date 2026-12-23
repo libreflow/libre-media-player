@@ -13,6 +13,7 @@ const recentMock = vi.hoisted(() => ({
     { path: 'C:/movies/b.mkv', name: 'b.mkv', openedAt: 2 },
   ]),
   clearRecentFiles: vi.fn(async () => {}),
+  removeRecentFile: vi.fn(async () => {}),
 }))
 
 vi.mock('../recent', () => recentMock)
@@ -95,6 +96,32 @@ describe('useRecentFiles', () => {
     })
   })
 
+  it('ignores an intentionally cancelled recent-file load', async () => {
+    const { MpvLoadCancelledError } = await import('../loadErrors')
+    const loadFile = vi.fn(async () => {
+      throw new MpvLoadCancelledError()
+    })
+    const onError = vi.fn()
+    const { result } = renderHook(() => useRecentFiles({ loadFile, onError }))
+    await waitFor(() => expect(result.current.recents).toHaveLength(2))
+
+    act(() => result.current.openRecent('C:/movies/a.mkv'))
+    await waitFor(() => expect(loadFile).toHaveBeenCalled())
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('remove filters the entry and persists the removal', async () => {
+    const { result } = renderHook(() =>
+      useRecentFiles({ loadFile: vi.fn(), onError: vi.fn() }),
+    )
+    await waitFor(() => expect(result.current.recents).toHaveLength(2))
+
+    act(() => result.current.remove('C:/movies/a.mkv'))
+
+    expect(result.current.recents.map((entry) => entry.path)).toEqual(['C:/movies/b.mkv'])
+    expect(recentMock.removeRecentFile).toHaveBeenCalledWith('C:/movies/a.mkv')
+  })
+
   it('clear empties the list and persists the clear', async () => {
     const { result } = renderHook(() =>
       useRecentFiles({ loadFile: vi.fn(), onError: vi.fn() }),
@@ -105,5 +132,25 @@ describe('useRecentFiles', () => {
     act(() => result.current.clear())
     expect(result.current.recents).toEqual([])
     expect(recentMock.clearRecentFiles).toHaveBeenCalled()
+  })
+
+  it('does not repopulate the list when an earlier add resolves after clear', async () => {
+    let resolveAdd!: (value: Array<{ path: string; name: string; openedAt: number }>) => void
+    recentMock.addRecentFile.mockImplementation(() => new Promise((resolve) => {
+      resolveAdd = resolve
+    }))
+    const { result } = renderHook(() =>
+      useRecentFiles({ loadFile: vi.fn(), onError: vi.fn() }),
+    )
+    await waitFor(() => expect(result.current.recents).toHaveLength(2))
+
+    act(() => result.current.recordOpened('C:/movies/new.mkv'))
+    act(() => result.current.clear())
+    await act(async () => {
+      resolveAdd([{ path: 'C:/movies/new.mkv', name: 'new.mkv', openedAt: 3 }])
+      await Promise.resolve()
+    })
+
+    expect(result.current.recents).toEqual([])
   })
 })

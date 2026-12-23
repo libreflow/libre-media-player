@@ -35,19 +35,20 @@ export function userFacingMessage(
   // catches e.g. "error running command", which used to swallow every track
   // or subtitle failure emitted by the mpv wrapper and claim the FILE was
   // unreadable instead.
+  // Patterns are anchored on word boundaries: unanchored /sid/i matched
+  // "consider", /track/i matched any sentence containing "track", etc.,
+  // mislabeling unrelated technical errors as subtitle/track failures.
   const known: Array<[RegExp, MessageKey]> = [
-    [/sub-?title|sid/i, 'errSubtitlesBad'],
-    [/track/i, 'errTrackBad'],
-    [/fullscreen/i, 'errFullscreenBad'],
-    [/dialog/i, 'errDialogBad'],
+    [/\bsid\b|\bsub-?titles?\b/i, 'errSubtitlesBad'],
+    [/\btrack(-list)?\b/i, 'errTrackBad'],
+    [/\bfullscreen\b/i, 'errFullscreenBad'],
+    [/\bdialog\b/i, 'errDialogBad'],
     // Engine failures BEFORE the generic file/command pattern: a detail like
     // "libmpv not found" (missing DLL) contains "not found" and must map to
-    // the init message, not "file unreadable". The old bare "mpv"
-    // alternative sat in FIRST position and claimed any plugin error merely
-    // mentioning mpv as an engine failure even mid-playback -- "libmpv" is
-    // the engine-specific substring that actually identifies init failures.
-    [/init|initialize|libmpv/i, 'errInitEngine'],
-    [/error running command|command (failed|not found)|no such file|doesn'?t exist|not found|access is denied|permission/i, 'errUnreadable'],
+    // the init message, not "file unreadable". Avoid a bare `mpv` pattern,
+    // which would mislabel unrelated playback errors as init failures.
+    [/\binit|\blibmpv\b/i, 'errInitEngine'],
+    [/error running command|command (failed|not found)|no such file|doesn'?t exist|\bnot found\b|access is denied|\bpermission/i, 'errUnreadable'],
   ]
   for (const [pattern, key] of known) {
     if (pattern.test(detail)) return new UserFacingError(t(key), e)

@@ -39,6 +39,11 @@ export function SubtitleButton({
     // eslint-disable-next-line react/set-state-in-effect -- deliberate: the signal must CONSUME 'open' (masking alone resurrects the menu when the overlay closes), and 'h' opening the overlay from the keyboard gives no DOM event to derive from.
     if (closeSignal) setOpen(false)
   }, [closeSignal])
+
+  useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- deliberate: same as TrackMenu -- an emptied track list must close the menu, not leave it armed to reopen on the next file.
+    if (subTracks.length === 0) setOpen(false)
+  }, [subTracks.length])
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {

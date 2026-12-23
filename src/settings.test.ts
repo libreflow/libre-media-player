@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // settings.ts talks to the filesystem through @tauri-apps/plugin-fs and
 // @tauri-apps/api/path, which only exist inside a Tauri webview. Mock both
@@ -11,8 +11,11 @@ vi.mock('@tauri-apps/api/path', () => ({
   join: vi.fn(async (...parts: string[]) => parts.join('/').replaceAll('//', '/')),
 }))
 
+vi.mock('./fsExists', () => ({
+  pathExists: vi.fn(async (p: string) => p.endsWith('/') || memory.has(p)),
+}))
+
 vi.mock('@tauri-apps/plugin-fs', () => ({
-  exists: vi.fn(async (p: string) => p.endsWith('/') || memory.has(p)),
   mkdir: vi.fn(async () => {}),
   readTextFile: vi.fn(async (p: string) => {
     if (!memory.has(p)) throw new Error('not found')
@@ -38,6 +41,13 @@ async function freshLoad() {
 
 beforeEach(() => {
   memory.clear()
+  // jsdom's default navigator.language is en-US; pin it to fr-FR so the
+  // "defaults" tests are deterministic, and unstub after each test.
+  vi.stubGlobal('navigator', { language: 'fr-FR' })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('loadSettings validation', () => {
@@ -52,7 +62,26 @@ describe('loadSettings validation', () => {
     })
   })
 
-  it('falls back to defaults when the file is not valid JSON', async () => {
+  it('detects the OS language on first run (en-US -> en)', async () => {
+    vi.stubGlobal('navigator', { language: 'en-US' })
+    const { loadSettings } = await freshLoad()
+    await expect(loadSettings().then((s) => s.locale)).resolves.toBe('en')
+  })
+
+  it('detects the OS language on first run (fr-FR -> fr)', async () => {
+    vi.stubGlobal('navigator', { language: 'fr-FR' })
+    const { loadSettings } = await freshLoad()
+    await expect(loadSettings().then((s) => s.locale)).resolves.toBe('fr')
+  })
+
+  it('an explicit saved locale always wins over OS detection', async () => {
+    vi.stubGlobal('navigator', { language: 'en-US' })
+    memory.set('/mock-config/settings.json', JSON.stringify({ locale: 'fr' }))
+    const { loadSettings } = await freshLoad()
+    await expect(loadSettings().then((s) => s.locale)).resolves.toBe('fr')
+  })
+
+  it('falls back to OS locale when the file is not valid JSON', async () => {
     memory.set('/mock-config/settings.json', '{oops')
     const { loadSettings } = await freshLoad()
     await expect(loadSettings().then((s) => s.locale)).resolves.toBe('fr')

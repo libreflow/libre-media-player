@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { addRecentFile, clearRecentFiles, pruneRecentFiles, type RecentEntry } from '../recent'
+import { addRecentFile, clearRecentFiles, pruneRecentFiles, removeRecentFile, type RecentEntry } from '../recent'
 import { basename } from '../utils'
+import { isLoadCancelledError } from '../loadErrors'
 import { userFacingMessage } from '../errors'
 import { t } from '../i18n'
 
@@ -13,6 +14,7 @@ export function useRecentFiles(opts: {
   onError: (msg: string) => void
 }) {
   const [recents, setRecents] = useState<RecentEntry[]>([])
+  const recentsGenerationRef = useRef(0)
 
   // Keep the latest callbacks reachable without re-running the mount
   // effect (same optsRef pattern as useFileAssociation).
@@ -24,13 +26,14 @@ export function useRecentFiles(opts: {
   // Load + prune once on mount. A file deleted since last run disappears
   // from the list right away instead of failing on click.
   useEffect(() => {
-    let cancelled = false
+    const token = { cancelled: false }
+    const generation = recentsGenerationRef.current
     ;(async () => {
       const list = await pruneRecentFiles()
-      if (!cancelled) setRecents(list)
+      if (!token.cancelled && generation === recentsGenerationRef.current) setRecents(list)
     })()
     return () => {
-      cancelled = true
+      token.cancelled = true
     }
   }, [])
 
@@ -39,9 +42,10 @@ export function useRecentFiles(opts: {
   // UI updates from the returned list, but a persistence failure is
   // silently ignored.
   const recordOpened = useCallback((path: string) => {
+    const generation = ++recentsGenerationRef.current
     void addRecentFile(path, basename(path))
       .then((list) => {
-        if (list.length > 0) setRecents(list)
+        if (generation === recentsGenerationRef.current && list.length > 0) setRecents(list)
       })
       .catch(() => {})
   }, [])
@@ -59,16 +63,28 @@ export function useRecentFiles(opts: {
           recordOpened(path)
         })
         .catch((e) => {
+          if (isLoadCancelledError(e)) return
           optsRef.current.onError(userFacingMessage(t('errRecentOpen'), e).message)
         })
     },
     [recordOpened],
   )
 
+  const remove = useCallback((path: string) => {
+    recentsGenerationRef.current += 1
+    setRecents((current) => current.filter(
+      (entry) => entry.path.toLowerCase() !== path.toLowerCase(),
+    ))
+    void removeRecentFile(path)
+  }, [])
+
   const clear = useCallback(() => {
+    // Invalidate pending prune/add results so they cannot repopulate the UI
+    // after the user explicitly cleared the list.
+    recentsGenerationRef.current += 1
     void clearRecentFiles()
     setRecents([])
   }, [])
 
-  return { recents, recordOpened, openRecent, clear }
+  return { recents, recordOpened, openRecent, remove, clear }
 }

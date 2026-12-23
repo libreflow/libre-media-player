@@ -22,12 +22,16 @@ vi.mock('../settings', () => ({
   loadSettings: loadSettingsMock,
   updateSettings: updateSettingsMock,
 }))
-vi.mock('tauri-plugin-libmpv-api', () => ({
-  command: vi.fn(async () => {}),
+vi.mock('../mpvApi', () => ({
   listenEvents: vi.fn(async (cb: (e: { event: string; reason?: string }) => void) => {
     mpvEventsCb = cb
     return () => { mpvEventsCb = null }
   }),
+  setProperty: vi.fn(async () => {}),
+}))
+// mpv commands now go through the app-side whitelisted wrapper.
+vi.mock('../mpvCommand', () => ({
+  command: vi.fn(async () => {}),
 }))
 
 import { usePlaylist } from './usePlaylist'
@@ -638,5 +642,66 @@ describe('usePlaylist toggle persistence side effects (audit #3)', () => {
     // invocation: the side effect must live outside the updater.
     expect(updateSettingsMock).toHaveBeenCalledTimes(1)
     expect(updateSettingsMock).toHaveBeenCalledWith({ shuffle: false })
+  })
+})
+
+describe('usePlaylist rapid preference toggles', () => {
+  it('applies both toggles in the same tick instead of losing the second one', async () => {
+    const { result } = setup()
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10))
+    })
+    updateSettingsMock.mockClear()
+
+    await act(async () => {
+      result.current.toggleShuffle()
+      result.current.toggleShuffle()
+      result.current.toggleRepeat()
+      result.current.toggleRepeat()
+    })
+
+    expect(result.current.shuffle).toBe(false)
+    expect(result.current.repeat).toBe(false)
+    expect(updateSettingsMock.mock.calls).toEqual([
+      [{ shuffle: true }],
+      [{ shuffle: false }],
+      [{ repeat: true }],
+      [{ repeat: false }],
+    ])
+  })
+})
+
+describe('usePlaylist removal during an active load', () => {
+  it('cancels and stops the removed load before restoring a remaining item', async () => {
+    const loadFile = vi.fn(async () => {})
+    const cancelLoad = vi.fn()
+    const stopPlayback = vi.fn(async () => {})
+    const loadingPathRef = { current: '/videos/b.mkv' }
+    const { result } = renderHook(() => usePlaylist({
+      ready: true,
+      loadFile,
+      cancelLoad,
+      loadingPathRef,
+      stopPlayback,
+      onError: vi.fn(),
+    }))
+    await act(async () => {
+      result.current.append(['/videos/a.mkv', '/videos/b.mkv', '/videos/c.mkv'])
+    })
+    expect(result.current.currentIndex).toBe(0)
+    loadFile.mockClear()
+
+    await act(async () => {
+      result.current.removeAt(1)
+      await new Promise((r) => setTimeout(r, 0))
+    })
+
+    expect(cancelLoad).toHaveBeenCalledWith('/videos/b.mkv')
+    expect(stopPlayback).toHaveBeenCalledTimes(1)
+    expect(loadFile).toHaveBeenCalledWith('/videos/a.mkv')
+    expect(result.current.queue.map((item) => item.path)).toEqual([
+      '/videos/a.mkv', '/videos/c.mkv',
+    ])
+    expect(result.current.currentIndex).toBe(0)
   })
 })

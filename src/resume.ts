@@ -1,4 +1,4 @@
-import { exists } from '@tauri-apps/plugin-fs'
+import { pathExists } from './fsExists'
 import { createJsonStore } from './jsonStore'
 
 // Below this many seconds from the start, resuming is pointless -- just
@@ -21,13 +21,50 @@ interface ResumeEntry {
 
 type ResumeMap = Record<string, ResumeEntry>
 
+// Windows paths are case-insensitive and accept both separator styles. Use
+// one canonical key so reopening the same file with different casing does not
+// create a second resume entry or lose the saved position.
+function resumeKey(filePath: string): string {
+  const windowsPath = /^[A-Za-z]:/.test(filePath) || filePath.includes('\\') || filePath.startsWith('//')
+  return windowsPath ? filePath.replaceAll('\\', '/').toLowerCase() : filePath
+}
+
+function findResumeKey(map: ResumeMap, filePath: string): string | null {
+  if (map[filePath]) return filePath
+  const wanted = resumeKey(filePath)
+  return Object.keys(map).find((key) => resumeKey(key) === wanted) ?? null
+}
+
 // Persistence (cache + serialized writes + atomic write + corrupt-file
 // fallback) is shared through jsonStore.ts.
 const store = createJsonStore<ResumeMap>({
   fileName: 'resume.json',
   fallback: () => ({}),
-  validate: (parsed) =>
-    typeof parsed === 'object' && parsed !== null ? (parsed as ResumeMap) : null,
+  // Validate EVERY entry, not just the top-level shape: a hand-edited or
+  // partially-written file with `position: "50"` used to flow straight into
+  // getResumePosition's numeric comparisons (NaN comparisons are always
+  // false) and then into command('seek', ["50", ...]) with 5 useless
+  // retries. Malformed entries are dropped individually.
+  validate: (parsed) => {
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const out: ResumeMap = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value !== 'object' || value === null) continue
+      const e = value as Record<string, unknown>
+      if (typeof e.position !== 'number' || !Number.isFinite(e.position)) continue
+      if (typeof e.duration !== 'number' || !Number.isFinite(e.duration)) continue
+      if (e.sid !== undefined && typeof e.sid !== 'string') continue
+      if (e.aid !== undefined && typeof e.aid !== 'string') continue
+      out[key] = {
+        position: e.position,
+        duration: e.duration,
+        updatedAt: typeof e.updatedAt === 'number' && Number.isFinite(e.updatedAt) ? e.updatedAt : Date.now(),
+        ...(typeof e.sid === 'string' ? { sid: e.sid } : {}),
+        ...(typeof e.aid === 'string' ? { aid: e.aid } : {}),
+      }
+    }
+    return out
+  },
 })
 
 // Test-only escape hatch: drops the store's caches so the next read
@@ -49,7 +86,7 @@ async function prunedMap(map: ResumeMap): Promise<ResumeMap> {
     Object.entries(map).map(async ([filePath, entry]) => {
       let fileExists = true
       try {
-        fileExists = await exists(filePath)
+        fileExists = await pathExists(filePath)
       } catch {
         fileExists = true
       }
@@ -64,14 +101,16 @@ async function prunedMap(map: ResumeMap): Promise<ResumeMap> {
 // finished).
 export async function getResumeTracks(filePath: string): Promise<{ sid?: string; aid?: string } | null> {
   const map = await store.read()
-  const entry = map[filePath]
+  const key = findResumeKey(map, filePath)
+  const entry = key == null ? undefined : map[key]
   if (!entry) return null
   return { sid: entry.sid, aid: entry.aid }
 }
 
 export async function getResumePosition(filePath: string): Promise<number | null> {
   const map = await store.read()
-  const entry = map[filePath]
+  const key = findResumeKey(map, filePath)
+  const entry = key == null ? undefined : map[key]
   if (!entry) return null
   if (entry.position < MIN_RESUMABLE_SECONDS) return null
   if (entry.duration > 0 && entry.position / entry.duration >= FINISHED_THRESHOLD) return null
@@ -91,18 +130,19 @@ export async function saveResumePosition(
 ): Promise<void> {
   try {
     await store.mutate((map) => {
+      const key = findResumeKey(map, filePath) ?? filePath
       if (position < MIN_RESUMABLE_SECONDS || (duration > 0 && position / duration >= FINISHED_THRESHOLD)) {
         // Clean up a stale entry once the file has been watched to the end,
         // so re-opening it later starts fresh instead of re-seeking to 100%.
-        if (!map[filePath]) return map // nothing to clean: no write
+        if (!map[key]) return map // nothing to clean: no write
         const next = { ...map }
-        delete next[filePath]
+        delete next[key]
         return next
       }
-      const isNewEntry = map[filePath] == null
+      const isNewEntry = map[key] == null
       const entryMap: ResumeMap = {
         ...map,
-        [filePath]: {
+        [key]: {
           position,
           duration,
           updatedAt: Date.now(),

@@ -9,27 +9,35 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege: these jobs only need to read the repository.
+permissions:
+  contents: read
+
 jobs:
   frontend:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - run: node scripts/check-contrast.mjs
       - run: npm run check:consistency
       - run: npm run build
-      - run: npm run test
+      - run: node scripts/check-bundle-size.mjs
+      - run: npm run test:coverage
 
   rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
       - name: Install native dependencies
@@ -37,11 +45,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
             libmpv-dev libmpv2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
+      - name: Verify mpv DLL hashes against pinned SHA256
+        run: node scripts/check-mpv-libs.mjs
       - name: cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
       - name: cargo fmt
@@ -63,16 +73,20 @@ jobs:
     # this job).
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
+      - name: Verify mpv DLL hashes against pinned SHA256
+        run: node scripts/check-mpv-libs.mjs
       - name: cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
       - name: cargo test
@@ -93,12 +107,14 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -112,14 +128,14 @@ jobs:
         # APPIMAGE_EXTRACT_AND_RUN: linuxdeploy's AppImage can't use FUSE in
         # this runner environment (no libfuse2), extract-and-run instead.
         # -c override: bundle.resources (lib/**/*) targets the Windows mpv
-        # wrapper DLLs downloaded by setup-lib; on Linux mpv is the system
+        # wrapper DLLs downloaded by fetch-mpv-libs.mjs; on Linux mpv is the system
         # libmpv, so the bundles must not embed them (and the glob would
-        # fail outright since setup-lib never ran here).
+        # fail outright since fetch-mpv-libs.mjs never ran here).
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npx tauri build -c '{"bundle":{"resources":[]}}'
+        run: npx tauri build -c '{"bundle":{"resources":[],"createUpdaterArtifacts":false}}'
       - name: Upload bundles artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-bundles
           path: |
@@ -138,22 +154,106 @@ jobs:
     runs-on: windows-latest
     continue-on-error: ${{ github.event_name == 'pull_request' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
       - name: Fetch native mpv libraries
-        run: npm ci && npx tauri-plugin-libmpv-api setup-lib
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
+      - name: Verify mpv DLL hashes against pinned SHA256
+        run: node scripts/check-mpv-libs.mjs
       - name: Build NSIS installer
-        run: npx tauri build
+        # Non-release CI has no updater private key; the signed release path
+        # remains unchanged in build-release.yml.
+        run: npx tauri build -c '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-installer
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+  windows-smoke:
+    # Lance le VRAI exe Windows (build debug) avec un média de test et
+    # vérifie que le processus tient au moins 10 s : couvre le démarrage
+    # complet (init mpv via la DLL wrapper, création de la webview, lecture
+    # du fichier passé en argument) qu'aucun test unitaire ne peut
+    # atteindre. continue-on-error sur les PR (coût ~10 min), bloquant sur
+    # main.
+    runs-on: windows-latest
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Fetch native mpv libraries
+        run: npm ci && node scripts/fetch-mpv-libs.mjs
+      - name: Verify mpv DLL hashes against pinned SHA256
+        run: node scripts/check-mpv-libs.mjs
+      - name: Build debug exe
+        # The smoke test does not produce updater artifacts; signing secrets
+        # are intentionally required only by the release workflow.
+        run: npx tauri build --debug -c '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Generate a tiny valid WAV
+        run: node scripts/make-test-wav.mjs smoke-test.wav
+      - name: Launch exe with the media and assert it stays alive
+        shell: pwsh
+        run: |
+          $exe = Join-Path $pwd 'src-tauri/target/debug/libre-media-player.exe'
+          $wav = Join-Path $pwd 'smoke-test.wav'
+          if (-not (Test-Path $exe)) { Write-Error "smoke: $exe introuvable"; exit 1 }
+          $p = Start-Process -FilePath $exe -ArgumentList "`"$wav`"" -PassThru
+          Start-Sleep -Seconds 10
+          if ($p.HasExited) {
+            Write-Error "smoke: le processus est sorti prématurément (code $($p.ExitCode))"
+            exit 1
+          }
+          Write-Host "smoke: processus toujours vivant après 10 s (pid $($p.Id))"
+          Stop-Process -Id $p.Id -Force
+
+  audit:
+    # Dependency hygiene: npm audit on the lockfile + cargo audit on
+    # Cargo.lock. Any high/critical advisory fails the build.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # gitleaks scans the PR commit range and needs the base commit.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - name: cargo audit
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: src-tauri
+      - name: Scan secrets (gitleaks)
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

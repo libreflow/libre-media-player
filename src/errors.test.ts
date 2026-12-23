@@ -36,4 +36,15 @@ describe('userFacingMessage', () => {
     expect(err.message).toBe('Une erreur est survenue.')
     expect(err.detail).toBe(42)
   })
+
+  it('prioritizes a missing libmpv engine over a generic not-found error', () => {
+    const err = userFacingMessage('Échec.', 'libmpv not found')
+    expect(err.message).toContain('moteur')
+    expect(err.message).not.toContain('introuvable')
+  })
+
+  it('does not misclassify words that merely contain sid or track', () => {
+    expect(userFacingMessage('Erreur inconnue.', 'consider').message).toBe('Erreur inconnue.')
+    expect(userFacingMessage('Erreur inconnue.', 'trackball').message).toBe('Erreur inconnue.')
+  })
 })

@@ -3,6 +3,6 @@
 /target/
 /gen/schemas
 
-# Native mpv libraries, fetched via `npx tauri-plugin-libmpv-api setup-lib`
+# Native mpv libraries, fetched via `node scripts/fetch-mpv-libs.mjs`
 # (too large for git; see README for setup instructions)
 /lib/

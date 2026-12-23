@@ -258,7 +258,10 @@
   font-size: 20px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  pointer-events: none;
+  /* Keep OSD clicks inside the overlay. With pointer-events:none the
+     browser targets the player underneath and toggles playback despite
+     the overlay's stopPropagation handlers. */
+  pointer-events: auto;
   animation: seek-osd-in 0.12s ease both;
 }
 
@@ -638,8 +641,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(108, 75, 255, 0.18);
-  border: 3px dashed rgba(108, 75, 255, 0.7);
+  background: rgba(10, 10, 14, 0.55);
+  border: 3px dashed var(--color-accent);
   color: #fff;
   font-size: 18px;
   font-weight: 600;
@@ -705,8 +708,8 @@
 /* Language switch (roadmap #64) and the screen-reader-only helper. */
 .lang-switch select {
   background: transparent;
-  color: #d8d8e0;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border-soft);
   border-radius: 6px;
   font-size: 11px;
   padding: 2px 4px;
@@ -783,7 +786,10 @@
 }
 
 .speed-chip:hover {
-  background: var(--color-accent-bg);
+  /* Fond accent SOLIDE (pas un voile) : le texte blanc passe AA dans les
+     deux thèmes, alors qu'un voile clair + texte blanc échouerait en thème
+     clair. */
+  background: var(--color-accent);
   color: #fff;
 }
 
@@ -848,7 +854,7 @@ button.playlist-panel__name {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(10, 10, 14, 0.5);
+  background: rgba(10, 10, 14, 0.5); /* scrim OSD : sombre dans les deux thèmes, le texte OSD reste blanc */
   cursor: default;
   /* Dedicated fade keyframes: reusing seek-osd-in left its final
      translateX(-50%) applied FOREVER ('both' fill), shifting the whole
@@ -916,7 +922,7 @@ button.playlist-panel__name {
 }
 
 .shortcuts-help__kbd {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--color-hover);
   border: 1px solid var(--color-border-soft);
   border-bottom-width: 2px;
   border-radius: var(--radius-sm);
@@ -964,8 +970,9 @@ button.playlist-panel__name {
 .seek-osd--update {
   top: 8%;
   /* Two-part pill: clickable install text + session-dismiss cross. The
-     container keeps pointer-events:none from .seek-osd (a stray click
-     must never pause the video); only the two real buttons inside act. */
+     container carries .seek-osd--clickable (pointer-events:auto) so the
+     buttons receive clicks; the React onClick stopPropagation on the
+     container keeps a stray click from pausing the video. */
   gap: 2px;
   padding: 3px 4px 3px 14px;
 }

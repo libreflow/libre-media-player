@@ -1,0 +1,9 @@
+# SHA256 des DLL mpv embarquées (src-tauri/lib/), extraites par
+# `node scripts/fetch-mpv-libs.mjs` depuis les releases amont épinglées
+# (nini22P/libmpv-wrapper v0.1.1 + zhongfly/mpv-winbuild 2026-12-17-af46702b05).
+# Les archives sont aussi vérifiées par SHA256 avant extraction. Le contrôle
+# CI scripts/check-mpv-libs.mjs refuse toute DLL modifiée. Pour monter de
+# version : mettre à jour les releases et hashes dans fetch-mpv-libs.mjs,
+# relancer le script, puis mettre à jour les hashes ci-dessous et committer.
+47e91ba3beb236414e1567e6c87d4f99b664ec1de9823f837fbdf90e197df0dc  src-tauri/lib/libmpv-2.dll
+0d5adead5f175c55e0790a80924ec0a2636f72e3675c79a6d9d9568b2ed2384a  src-tauri/lib/libmpv-wrapper.dll

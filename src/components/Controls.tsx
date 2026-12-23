@@ -70,7 +70,7 @@ export function Controls(props: ControlsProps) {
     speed, onResetSpeed, onOpenShortcuts, menusCloseSignal,
   } = props
   return (
-    <div className="controls" role="toolbar" aria-label={t('play')} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+    <div className="controls" role="toolbar" aria-label={t('controlsLabel')} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
       <SeekBar
         timePos={timePos}
         duration={duration}
