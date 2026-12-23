@@ -260,6 +260,7 @@ function App() {
       showNotice(t('playbackSpeed', { value: String(next).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') }))
     },
     takeScreenshot,
+    stopPlayback: () => void player.stopPlayback(),
   })
 
   const onSeekCommit = useCallback((t: number) => {
