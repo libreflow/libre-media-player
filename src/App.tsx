@@ -261,6 +261,7 @@ function App() {
     },
     takeScreenshot,
     stopPlayback: () => void player.stopPlayback(),
+    onOpenFile: () => void openFile(),
   })
 
   const onSeekCommit = useCallback((t: number) => {
