@@ -858,3 +858,154 @@ describe('help overlay gates the other shortcuts', () => {
     expect(togglePlaylist).not.toHaveBeenCalled()
   })
 })
+
+// Hardware media keys (multimedia keyboards): MediaPlayPause, MediaTrackNext,
+// MediaTrackPrevious, MediaStop. These arrive as e.key values (not e.code)
+// and are layout-independent by construction.
+describe('hardware media keys', () => {
+  function MediaKeyHarness({
+    togglePause,
+    playNext,
+    playPrevious,
+    stopPlayback,
+    hasMedia = true,
+  }: {
+    togglePause: () => void
+    playNext: () => void
+    playPrevious: () => void
+    stopPlayback: () => void
+    hasMedia?: boolean
+  }) {
+    useKeyboardShortcuts({
+      hasMedia,
+      volume: 100,
+      isFullscreen: false,
+      isPlaylistOpen: false,
+      togglePause,
+      toggleFullscreen: () => {},
+      toggleSubtitles: () => {},
+      playNext,
+      playPrevious,
+      togglePlaylist: () => {},
+      seekBy: () => {},
+      setVolume: () => {},
+      adjustSubDelay: () => {},
+      adjustAudioDelay: () => {},
+      takeScreenshot: () => {},
+      adjustSpeed: () => {},
+      stopPlayback,
+    })
+    return null
+  }
+
+  it('MediaPlayPause toggles pause', () => {
+    const togglePause = vi.fn()
+    render(
+      <MediaKeyHarness
+        togglePause={togglePause}
+        playNext={() => {}}
+        playPrevious={() => {}}
+        stopPlayback={() => {}}
+      />,
+    )
+    act(() => press('MediaPlayPause'))
+    expect(togglePause).toHaveBeenCalledTimes(1)
+  })
+
+  it('MediaTrackNext advances to the next track', () => {
+    const playNext = vi.fn()
+    render(
+      <MediaKeyHarness
+        togglePause={() => {}}
+        playNext={playNext}
+        playPrevious={() => {}}
+        stopPlayback={() => {}}
+      />,
+    )
+    act(() => press('MediaTrackNext'))
+    expect(playNext).toHaveBeenCalledTimes(1)
+  })
+
+  it('MediaTrackPrevious goes to the previous track', () => {
+    const playPrevious = vi.fn()
+    render(
+      <MediaKeyHarness
+        togglePause={() => {}}
+        playNext={() => {}}
+        playPrevious={playPrevious}
+        stopPlayback={() => {}}
+      />,
+    )
+    act(() => press('MediaTrackPrevious'))
+    expect(playPrevious).toHaveBeenCalledTimes(1)
+  })
+
+  it('MediaStop stops playback', () => {
+    const stopPlayback = vi.fn()
+    render(
+      <MediaKeyHarness
+        togglePause={() => {}}
+        playNext={() => {}}
+        playPrevious={() => {}}
+        stopPlayback={stopPlayback}
+      />,
+    )
+    act(() => press('MediaStop'))
+    expect(stopPlayback).toHaveBeenCalledTimes(1)
+  })
+
+  it('media keys are inert when hasMedia is false', () => {
+    const togglePause = vi.fn()
+    const playNext = vi.fn()
+    const playPrevious = vi.fn()
+    const stopPlayback = vi.fn()
+    render(
+      <MediaKeyHarness
+        togglePause={togglePause}
+        playNext={playNext}
+        playPrevious={playPrevious}
+        stopPlayback={stopPlayback}
+        hasMedia={false}
+      />,
+    )
+    act(() => press('MediaPlayPause'))
+    act(() => press('MediaTrackNext'))
+    act(() => press('MediaTrackPrevious'))
+    act(() => press('MediaStop'))
+    expect(togglePause).not.toHaveBeenCalled()
+    expect(playNext).not.toHaveBeenCalled()
+    expect(playPrevious).not.toHaveBeenCalled()
+    expect(stopPlayback).not.toHaveBeenCalled()
+  })
+
+  it('media keys are inert while the help overlay is open', () => {
+    const togglePause = vi.fn()
+    function HelpOpenHarness() {
+      useKeyboardShortcuts({
+        hasMedia: true,
+        volume: 100,
+        isFullscreen: false,
+        isPlaylistOpen: false,
+        isHelpOpen: true,
+        toggleHelp: () => {},
+        togglePause,
+        toggleFullscreen: () => {},
+        toggleSubtitles: () => {},
+        playNext: () => {},
+        playPrevious: () => {},
+        togglePlaylist: () => {},
+        seekBy: () => {},
+        setVolume: () => {},
+        adjustSubDelay: () => {},
+        adjustAudioDelay: () => {},
+        takeScreenshot: () => {},
+        adjustSpeed: () => {},
+        stopPlayback: () => {},
+      })
+      return null
+    }
+    render(<HelpOpenHarness />)
+    act(() => press('MediaPlayPause'))
+    expect(togglePause).not.toHaveBeenCalled()
+  })
+})
