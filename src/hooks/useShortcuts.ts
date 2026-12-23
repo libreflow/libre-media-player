@@ -63,6 +63,8 @@ export function useKeyboardShortcuts(opts: {
   // the queue panel or fullscreen (topmost layer closes first).
   isHelpOpen?: boolean
   toggleHelp?: () => void
+  // Stop playback and return to the home screen (MediaStop hardware key).
+  stopPlayback?: () => void
   // Open the file picker (Ctrl+O / Cmd+O). Standard desktop shortcut,
   // handled BEFORE the modifier-chord rejection below so it is not
   // swallowed by the blanket `ctrlKey || altKey || metaKey` guard.
@@ -161,6 +163,34 @@ export function useKeyboardShortcuts(opts: {
       const bracket = e.code === 'BracketLeft' ? '[' : e.code === 'BracketRight' ? ']' : null
       const angleValue = e.code === 'Comma' ? '<' : e.code === 'Period' ? '>' : null
       switch (letter != null ? `${e.shiftKey ? letter.toUpperCase() : letter}` : (bracket ?? angleValue ?? e.key)) {
+        // Hardware media keys (multimedia keyboards): these arrive as
+        // e.key values, not e.code, and are the same on every layout.
+        // Gated on hasMedia like every other playback shortcut, and on
+        // the help-overlay modal check above like all other shortcuts.
+        case 'MediaPlayPause':
+          if (opts.hasMedia) {
+            e.preventDefault()
+            opts.togglePause()
+          }
+          break
+        case 'MediaTrackNext':
+          if (opts.hasMedia) {
+            e.preventDefault()
+            opts.playNext()
+          }
+          break
+        case 'MediaTrackPrevious':
+          if (opts.hasMedia) {
+            e.preventDefault()
+            opts.playPrevious()
+          }
+          break
+        case 'MediaStop':
+          if (opts.hasMedia) {
+            e.preventDefault()
+            opts.stopPlayback?.()
+          }
+          break
         case ' ':
         case 'k':
           e.preventDefault()
