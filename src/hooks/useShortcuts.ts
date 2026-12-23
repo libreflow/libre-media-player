@@ -63,6 +63,10 @@ export function useKeyboardShortcuts(opts: {
   // the queue panel or fullscreen (topmost layer closes first).
   isHelpOpen?: boolean
   toggleHelp?: () => void
+  // Open the file picker (Ctrl+O / Cmd+O). Standard desktop shortcut,
+  // handled BEFORE the modifier-chord rejection below so it is not
+  // swallowed by the blanket `ctrlKey || altKey || metaKey` guard.
+  onOpenFile?: () => void
 }) {
   const optsRef = useRef(opts)
   // Keep the ref in sync inside an effect (not during render) so the
@@ -97,6 +101,18 @@ export function useKeyboardShortcuts(opts: {
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyQ') {
         e.preventDefault()
         void getCurrentWindow().close()
+        return
+      }
+      // Ctrl+O / Cmd+O opens the file picker -- the universal desktop
+      // "Open" shortcut. Handled BEFORE the blanket modifier-chord
+      // rejection below: that guard exists to avoid hijacking OS/extension
+      // shortcuts, but Ctrl+O is ours to claim (no OS or browser default
+      // binds it inside a native desktop window). Physical KeyO keeps it
+      // layout-independent like every other letter shortcut. Alt and Shift
+      // are excluded so Ctrl+Alt+O / Ctrl+Shift+O remain free for the OS.
+      if (e.code === 'KeyO' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        e.preventDefault()
+        opts.onOpenFile?.()
         return
       }
       // Route letters through e.code (the PHYSICAL key, layout-independent)

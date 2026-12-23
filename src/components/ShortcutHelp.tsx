@@ -98,6 +98,7 @@ export function ShortcutHelp({ open, onClose }: ShortcutHelpProps) {
           <Row keys={['[', ']']} labelKey="scAudioDelay" />
           <Row keys={['<', '>']} labelKey="scSpeed" />
           <Row keys={['C']} labelKey="scScreenshot" />
+          <Row keys={['Ctrl+O']} labelKey="scOpenFile" />
           <Row keys={['H']} labelKey="helpTitle" />
           <Row keys={['Ctrl', 'Q']} labelKey="scQuit" />
         </div>

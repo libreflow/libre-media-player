@@ -698,6 +698,124 @@ describe('shortcuts help overlay', () => {
   })
 })
 
+// Ctrl+O / Cmd+O opens the file picker -- the universal desktop "Open"
+// shortcut. It must fire BEFORE the blanket modifier-chord rejection
+// (ctrlKey || altKey || metaKey) that protects OS/extension shortcuts.
+describe('Ctrl+O / Cmd+O opens the file picker', () => {
+  function OpenHarness({ onOpenFile }: { onOpenFile: () => void }) {
+    useKeyboardShortcuts({
+      hasMedia: true,
+      volume: 100,
+      isFullscreen: false,
+      isPlaylistOpen: false,
+      togglePause: () => {},
+      toggleFullscreen: () => {},
+      toggleSubtitles: () => {},
+      playNext: () => {},
+      playPrevious: () => {},
+      togglePlaylist: () => {},
+      seekBy: () => {},
+      setVolume: () => {},
+      adjustSubDelay: () => {},
+      adjustAudioDelay: () => {},
+      takeScreenshot: () => {},
+      adjustSpeed: () => {},
+      onOpenFile,
+    })
+    return null
+  }
+
+  it('fires onOpenFile on Ctrl+O (Windows/Linux)', () => {
+    const onOpenFile = vi.fn()
+    render(<OpenHarness onOpenFile={onOpenFile} />)
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(onOpenFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('fires onOpenFile on Cmd+O (macOS)', () => {
+    const onOpenFile = vi.fn()
+    render(<OpenHarness onOpenFile={onOpenFile} />)
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', metaKey: true, bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(onOpenFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('matches on the PHYSICAL KeyO, not e.key (layout-independent)', () => {
+    const onOpenFile = vi.fn()
+    render(<OpenHarness onOpenFile={onOpenFile} />)
+    // Simulate a layout where the KeyO position produces a different character.
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'x', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(onOpenFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('does NOT fire on Ctrl+Alt+O or Ctrl+Shift+O (those stay free for the OS)', () => {
+    const onOpenFile = vi.fn()
+    render(<OpenHarness onOpenFile={onOpenFile} />)
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+      ),
+    )
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'O', code: 'KeyO', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(onOpenFile).not.toHaveBeenCalled()
+  })
+
+  it('does NOT fire on plain O without modifier', () => {
+    const onOpenFile = vi.fn()
+    render(<OpenHarness onOpenFile={onOpenFile} />)
+    act(() => press('o', 'KeyO'))
+    expect(onOpenFile).not.toHaveBeenCalled()
+  })
+
+  it('works even when no media is loaded (home screen)', () => {
+    const onOpenFile = vi.fn()
+    function NoMediaHarness() {
+      useKeyboardShortcuts({
+        hasMedia: false,
+        volume: 100,
+        isFullscreen: false,
+        isPlaylistOpen: false,
+        togglePause: () => {},
+        toggleFullscreen: () => {},
+        toggleSubtitles: () => {},
+        playNext: () => {},
+        playPrevious: () => {},
+        togglePlaylist: () => {},
+        seekBy: () => {},
+        setVolume: () => {},
+        adjustSubDelay: () => {},
+        adjustAudioDelay: () => {},
+        takeScreenshot: () => {},
+        adjustSpeed: () => {},
+        onOpenFile,
+      })
+      return null
+    }
+    render(<NoMediaHarness />)
+    act(() =>
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }),
+      ),
+    )
+    expect(onOpenFile).toHaveBeenCalledTimes(1)
+  })
+})
+
 // Regression (audit des vagues récentes): while the help overlay is open,
 // every OTHER shortcut used to keep acting on the video behind the dimmed
 // backdrop (space pausing the film, 'c' writing a PNG, 'l' opening the

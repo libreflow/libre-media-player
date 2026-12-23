@@ -272,6 +272,7 @@ function App() {
       showNotice(t('playbackSpeed', { value: String(next).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') }))
     },
     takeScreenshot,
+    onOpenFile: () => void openFile(),
   })
 
   const resyncTimePos = player.resyncTimePos

@@ -99,6 +99,7 @@ const fr = {
   scSpeed: 'Vitesse de lecture − / + 0,25×',
   scScreenshot: 'Capture d’écran',
   scQuit: 'Quitter',
+  scOpenFile: 'Ouvrir un fichier',
   resetSpeed: 'Revenir à la vitesse normale (×1)',
   // Updater (#63)
   updateAvailable: 'Version {version} disponible — cliquez pour installer',
@@ -192,6 +193,7 @@ const en: Record<MessageKey, string> = {
   scSpeed: 'Playback speed − / + 0.25×',
   scScreenshot: 'Screenshot',
   scQuit: 'Quit',
+  scOpenFile: 'Open a file',
   resetSpeed: 'Reset to normal speed (×1)',
   updateAvailable: 'Version {version} available — click to install',
   updateReady: 'Update installed. Restart now?',
